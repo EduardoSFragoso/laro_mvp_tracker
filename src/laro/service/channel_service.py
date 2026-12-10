@@ -111,15 +111,12 @@ async def update_notification(
     timezone = guild_state.timezone or bot.settings.timezone
     embed = _notification_embed(timezone, open_entries)
     msg = channel_state.notification_message
+    role_ping, ping_users = _new_window_mentions(guild_state, new_entries)
     if msg is None:
         content = None
         allowed_mentions = discord.AllowedMentions.none()
-        role_id = guild_state.id_notification_role
-        guild = get_guild_from_bot(bot, guild_state.id_guild)
-        role = guild.get_role(role_id) if new_windows and role_id is not None and guild is not None else None
-        if role is not None:
-            content = role.mention
-            allowed_mentions = discord.AllowedMentions(roles=[role])
+        if new_windows:
+            content, allowed_mentions = _mentions_content(bot, guild_state, role_ping, ping_users)
         try:
             sent = await channel.send(content, embed=embed, allowed_mentions=allowed_mentions)
         except discord.DiscordException:
@@ -127,7 +124,7 @@ async def update_notification(
             return
         channel_state.notification_message = sent
     else:
-        if not await _edit_notification(bot, channel_state, msg, embed, guild_state, role_ping=new_windows):
+        if not await _edit_notification(bot, channel_state, msg, embed, guild_state, role_ping, ping_users):
             return
 
     if new_entries:
@@ -148,6 +145,44 @@ async def update_notification(
             await bot.pool_release(conn)
 
 
+def _new_window_mentions(guild_state, new_entries: list[TrackEntryState]) -> tuple[bool, list[int]]:
+    """Decide who is pinged for the newly opened respawn windows.
+
+    An MVP tracked with the `solo` option pings its tracker personally
+    (solo hunts); any other MVP pings the notification role (group hunts).
+    """
+    ping_users: list[int] = []
+    role_ping = False
+    for entry_state in new_entries:
+        if entry_state.id_ping_user is not None:
+            if entry_state.id_ping_user not in ping_users:
+                ping_users.append(entry_state.id_ping_user)
+        else:
+            role_ping = True
+    return role_ping, ping_users
+
+
+def _mentions_content(
+    bot: Bot, guild_state, role_ping: bool, ping_users: list[int]
+) -> tuple[str | None, discord.AllowedMentions]:
+    """Build the message content and AllowedMentions for the decided pings."""
+    content_parts = []
+    roles = []
+    users = []
+    if role_ping and guild_state.id_notification_role is not None:
+        guild = get_guild_from_bot(bot, guild_state.id_guild)
+        role = guild.get_role(guild_state.id_notification_role) if guild is not None else None
+        if role is not None:
+            content_parts.append(role.mention)
+            roles.append(role)
+    for user_id in ping_users:
+        content_parts.append(f'<@{user_id}>')
+        users.append(discord.Object(id=user_id))
+    if not content_parts:
+        return None, discord.AllowedMentions.none()
+    return ' '.join(content_parts), discord.AllowedMentions(roles=roles, users=users)
+
+
 def _notification_embed(timezone: str, open_entries: list) -> discord.Embed:
     now = get_dt_now(timezone)
     lines = []
@@ -160,21 +195,20 @@ def _notification_embed(timezone: str, open_entries: list) -> discord.Embed:
 
 
 async def _edit_notification(
-    bot: Bot, channel_state: ChannelState, msg: discord.Message, embed: discord.Embed, guild_state, role_ping: bool
+    bot: Bot,
+    channel_state: ChannelState,
+    msg: discord.Message,
+    embed: discord.Embed,
+    guild_state,
+    role_ping: bool,
+    ping_users: list[int],
 ) -> bool:
     # Skip the edit when nothing changed (the timer runs every minute).
     old_description = msg.embeds[0].description if len(msg.embeds) > 0 else None
-    if old_description == embed.description and not role_ping:
+    if old_description == embed.description and not role_ping and not ping_users:
         return True
-    # A new window opening (role_ping) mentions the role again on the edit.
-    content = None
-    allowed_mentions = discord.AllowedMentions.none()
-    if role_ping and guild_state.id_notification_role is not None:
-        guild = get_guild_from_bot(bot, guild_state.id_guild)
-        role = guild.get_role(guild_state.id_notification_role) if guild is not None else None
-        if role is not None:
-            content = role.mention
-            allowed_mentions = discord.AllowedMentions(roles=[role])
+    # A new window opening (role_ping/ping_users) mentions the role/user again on the edit.
+    content, allowed_mentions = _mentions_content(bot, guild_state, role_ping, ping_users)
     try:
         await msg.edit(content=content, embed=embed, allowed_mentions=allowed_mentions)
         return True
@@ -258,11 +292,12 @@ def get_help_description(prefix: str) -> str:
     return (
         'Adicione um MVP à lista usando o botão **➕ TRACK MVP** '
         'ou digitando no chat:\n'
-        f'> `{p}track <nome> [horário da morte HHMM]`\n'
+        f'> `{p}track <nome> [horário da morte HHMM] [solo]`\n'
         '\n'
         '**Exemplos:**\n'
         f'> `{p}track Serpente Suprema` — sem horário = morreu agora\n'
         f'> `{p}track Serpente Suprema 20:35` — morreu às 20:35\n'
+        f'> `{p}track Serpente Suprema 20:35 solo` — caçada solo: o aviso pinga só você\n'
         f'> `{p}track` — mostra todos os comandos\n'
         '\n'
         '**Outros comandos:**\n'
@@ -274,7 +309,8 @@ def get_help_description(prefix: str) -> str:
         f'- `{p}setpingrole` / `{p}unsetpingrole` — role pingada no aviso de respawn\n'
         '\n'
         ':bell: Quando a janela de respawn de um MVP abrir, o bot avisa aqui '
-        '(pingando a role cadastrada em `' + p + 'setpingrole`, se houver); '
+        '(pingando a role cadastrada em `' + p + 'setpingrole`, se houver; rastreou com `solo`? '
+        'o ping vai só para quem rastreou); '
         'o aviso fica no canal até a última janela fechar.\n'
         '\n'
         f':warning: Só mensagens que começam com `{p}` são processadas. '

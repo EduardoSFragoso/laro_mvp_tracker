@@ -87,6 +87,7 @@ Quando o `r1` (início da janela de respawn) de um MVP rastreado cruza 0, o time
 - Dispara só na transição (`r1` em {0, -1}), então um MVP rastreado tarde não dispara ping atrasado nem na inicialização
 - **Mensagem viva**: o aviso é um embed `ChannelState.notification_message` que permanece no canal enquanto houver janela aberta (`r1 <= 0 <= r2`) e é deletado quando a última fecha — ele nunca desaparece aos 10s (`DEL_MSG_AFTER_SECS`) como as outras mensagens (exceção em `is_msg_can_be_deleted`). No restart, o aviso existente é adotado (e duplicados, apagados) por `init_channel`
 - **Ping opcional de role**: por padrão o aviso é silencioso (sem menção). `!setpingrole @role` grava `guild.id_notification_role` e passa a pingar só essa role quando uma janela nova abre; `!unsetpingrole` volta ao silencioso. Nunca se usa `@here`/`@everyone` — em canais populosos um ping geral seria invasivo (`AllowedMentions.none()` ou roles=[role])
+- **Ping pessoal solo**: `!track <nome> [HHMM] solo` grava `mvp_guild.id_ping_user` (quem rastreou); a janela desse MVP pinga só ele, sem a role — caçada solo não deve acordar o servidor inteiro. Re-rastrear sem `solo` volta ao ping da role (a escolha é do último rastreador, por MVP)
 
 ## Permissões dos comandos
 

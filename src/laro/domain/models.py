@@ -50,6 +50,9 @@ class TrackEntryState:
     r1: int = -999
     r2: int = -999
     notified: bool = False  # window-open notification already sent
+    # Ping pessoal: quando definido, o aviso de janela aberta pinga só este
+    # usuário (último !track com a opção `solo`) em vez da role.
+    id_ping_user: int | None = None
     notification_pending: bool = False  # notification failed during the current process
 
 

@@ -7,7 +7,7 @@ from laro.service import channel_service
 from laro.util.coroutine_util import run_coro
 
 
-async def track_core(bot: Bot, message: discord.Message, mvp: str, user_time: str | None) -> None:
+async def track_core(bot: Bot, message: discord.Message, mvp: str, user_time: str | None, solo: bool = False) -> None:
     validate_msg = channel_service.validate_channel(bot, message.channel)
     if validate_msg is not None:
         await run_coro(message.channel.send(validate_msg))
@@ -22,4 +22,4 @@ async def track_core(bot: Bot, message: discord.Message, mvp: str, user_time: st
     if channel_state is None:
         await run_coro(message.channel.send('This command can only be used in a track channel.'))
         return
-    await channel_service.track_by_message(bot, message, channel_state, mvp, user_time)
+    await channel_service.track_by_message(bot, message, channel_state, mvp, user_time, solo)

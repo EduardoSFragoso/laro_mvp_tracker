@@ -47,7 +47,7 @@ def _resolve_query(
 
 
 async def track_by_message(
-    bot: Bot, message: discord.Message, channel_state: ChannelState, mvp: str, user_time: str | None
+    bot: Bot, message: discord.Message, channel_state: ChannelState, mvp: str, user_time: str | None, solo: bool = False
 ) -> None:
     guild_state = bot.get_guild_state(channel_state.id_guild)
     if guild_state is None:
@@ -66,6 +66,7 @@ async def track_by_message(
         message.author.id,
         mvp,
         MessageSender(message.channel),
+        solo,
     )
 
 
@@ -102,13 +103,16 @@ async def _dispatch_track(
     id_user: int,
     mvp: str,
     sender: MessageSender | InteractionSender,
+    solo: bool = False,
 ) -> None:
     track_type = channel_state.type
     if not results:
         await run_coro(sender.send(f'{track_type.desc} "{mvp}" not found.'))
     elif len(results) == 1:
+        # Ping pessoal (caça solo): o aviso pinga só quem rastreou, em vez da role.
+        id_ping_user = id_user if solo else None
         bot_reply_msg = await update_track_time(
-            bot, guild_state, channel_state, results[0], mins_ago, user_time, id_user
+            bot, guild_state, channel_state, results[0], mins_ago, user_time, id_user, id_ping_user
         )
         await run_coro(sender.send(bot_reply_msg))
     else:
@@ -154,6 +158,7 @@ async def update_track_time(
     mins_ago: int,
     user_time: str | None,
     id_user: int,
+    id_ping_user: int | None = None,
 ) -> str:
     row_sql = channel_state.type.sql_desc
     date = datetime.now()
@@ -166,11 +171,11 @@ async def update_track_time(
     try:
         async with conn.transaction():
             upsert_entry_sql = (
-                f'INSERT INTO {row_sql}_guild(id_{row_sql},id_guild,track_time) VALUES($1,$2,$3) '
+                f'INSERT INTO {row_sql}_guild(id_{row_sql},id_guild,track_time,id_ping_user) VALUES($1,$2,$3,$4) '
                 f'ON CONFLICT (id_{row_sql},id_guild) '
-                'DO UPDATE SET track_time=EXCLUDED.track_time, notified=FALSE'
+                'DO UPDATE SET track_time=EXCLUDED.track_time, id_ping_user=EXCLUDED.id_ping_user, notified=FALSE'
             )
-            await conn.execute(upsert_entry_sql, entry.id, channel_state.id_guild, track_time)
+            await conn.execute(upsert_entry_sql, entry.id, channel_state.id_guild, track_time, id_ping_user)
 
             upsert_log_sql = (
                 f'INSERT INTO {row_sql}_guild_log(id_{row_sql},id_guild,date,id_user) VALUES($1,$2,$3,$4) '
@@ -188,6 +193,7 @@ async def update_track_time(
     channel_state.entry_logs.clear()
     channel_state.entry_logs.extend(updated_logs)
     entry_state = track_util.track_entry(channel_state, entry, track_time, custom=guild_state.custom)
+    entry_state.id_ping_user = id_ping_user
     from laro.service import channel_service
 
     await channel_service.update_channel_message(bot, channel_state)
@@ -200,4 +206,7 @@ def _fmt_track_reply(entry_state, user_time: str | None) -> str:
     msg += ' to ' + track_util.fmt_r1_r2(int(entry_state.r2)) + ' minutes'
     if user_time is not None:
         msg += f' (time: {user_time})'
-    return msg + '.'
+    msg += '.'
+    if entry_state.id_ping_user is not None:
+        msg += '\nPersonal ping: when the respawn window opens, only you will be pinged.'
+    return msg

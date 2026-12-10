@@ -100,21 +100,27 @@ async def _dispatch_cmd(bot: Bot, message: discord.Message) -> None:
 
 
 async def _cmd_track(bot: Bot, message: discord.Message, prefix: str, args: list[str]) -> None:
-    mvp, user_time = _split_track_args(args)
+    mvp, user_time, solo = _split_track_args(args)
     if mvp is None:
-        await message.channel.send('Use: `' + prefix + 'track <nome do MVP> [HHMM]`')
+        await message.channel.send('Use: `' + prefix + 'track <nome do MVP> [HHMM] [solo]`')
         return
-    await track_core(bot, message, mvp, user_time)
+    await track_core(bot, message, mvp, user_time, solo)
 
 
-def _split_track_args(args: list[str]) -> tuple[str | None, str | None]:
+def _split_track_args(args: list[str]) -> tuple[str | None, str | None, bool]:
     if len(args) == 0:
-        return None, None
+        return None, None, False
+    # A opção `solo` (no fim) faz o aviso de respawn pingar só quem rastreou.
+    solo = args[-1].lower() == 'solo'
+    if solo:
+        args = args[:-1]
+    if len(args) == 0:
+        return None, None, solo
     last = args[-1]
     hhmm = last.replace(':', '')
     if len(args) > 1 and hhmm.isnumeric() and len(hhmm) == 4:
-        return ' '.join(args[:-1]), hhmm
-    return ' '.join(args), None
+        return ' '.join(args[:-1]), hhmm, solo
+    return ' '.join(args), None, solo
 
 
 async def _reply_help(bot: Bot, message: discord.Message) -> None:
