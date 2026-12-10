@@ -60,6 +60,9 @@ CREATE TABLE mvp_guild (
     id_guild bigint NOT NULL,
     track_time timestamp without time zone NOT NULL,
     notified boolean NOT NULL DEFAULT FALSE,
+    -- Ping pessoal: quando não-nulo, o aviso de janela aberta pinga só este
+    -- usuário (quem deu o último !track com a opção `solo`); nulo = ping da role.
+    id_ping_user bigint,
     CONSTRAINT mvp_guild_pk PRIMARY KEY (id_mvp, id_guild)
 );
 

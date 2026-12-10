@@ -73,7 +73,7 @@ Inside an MVP channel, there are two ways to track a MVP:
 - typing **!track MVP_NAME** (no time = died now) or **!track MVP_NAME HHMM** (requires the **Message Content** intent; accepts the Portuguese name or the English alias — e.g. `!track amon ra 1234`, `!track atroce`, `!track brinaranea 1512`);
 - pressing the **➕ TRACK MVP** button (opens a form).
 
-When an MVP's respawn window opens (start of the min respawn time), the bot posts an announcement in the track channel, including until what time the window stays open — the announcement **stays in the channel until the last window closes** (it is not removed by the automatic cleaning). By default the announcement **pings nobody**; with `!setpingrole @role` the bot pings the chosen role (never `@here`/`@everyone`) each time a new window opens.
+When an MVP's respawn window opens (start of the min respawn time), the bot posts an announcement in the track channel, including until what time the window stays open — the announcement **stays in the channel until the last window closes** (it is not removed by the automatic cleaning). By default the announcement **pings nobody**; with `!setpingrole @role` the bot pings the chosen role (never `@here`/`@everyone`) each time a new window opens. For solo hunts, track with the `solo` option (`!track Dracula 20:35 solo`) — that MVP's announcement then pings **only whoever tracked it** instead of the role; re-tracking without `solo` switches back to the role ping.
 
 ## Bot permissions
 

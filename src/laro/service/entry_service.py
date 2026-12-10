@@ -119,6 +119,8 @@ async def _restore_channel_entries(
         # track_entry resets notified; restore the persisted value to avoid a
         # duplicate ping when an already-open window survives a restart.
         entry_state.notified = db_entry_guild['notified']
+        # O mesmo vale para o destino do ping (usuário solo x role).
+        entry_state.id_ping_user = db_entry_guild['id_ping_user']
 
     for db_entry_log in db_entry_log_list:
         if db_entry_log['id_guild'] != channel_state.id_guild:
