@@ -44,8 +44,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: src/requirements.lock
-      - name: Instalar dependências (lockfiles) + ferramentas de dev
-        run: pip install -r src/requirements.lock -r requirements-dev.txt pytest ruff
+      - name: Instalar dependências (lockfile) + ferramentas de dev
+        run: pip install -r src/requirements.lock -r requirements-dev.txt
       - name: Ruff check
         run: ruff check .
       - name: Ruff format
@@ -76,7 +76,7 @@ jobs:
         # compartilharem a configuracao.
         run: |
           python -m venv .venv
-          .venv/bin/pip install -r src/requirements.lock pytest pyright
+          .venv/bin/pip install -r src/requirements.lock -r requirements-dev.txt
       # Usa o pyrightconfig.json da raiz (basic, src+tests)
       - name: Pyright
         run: .venv/bin/pyright
@@ -93,6 +93,6 @@ jobs:
           python-version: '3.13'
       - name: pip-audit no lockfile
         run: |
-          pip install pip-audit
+          pip install -r requirements-dev.txt
           pip-audit -r src/requirements.lock --strict
           pip-audit -r requirements-dev.txt --strict
