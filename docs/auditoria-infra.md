@@ -133,3 +133,14 @@ Boas práticas:
 ## O que o agente não deve fazer sem confirmação
 
 DROP, TRUNCATE, apagar volumes ou branches, mudar firewall ou Security List, reiniciar serviços na VM, aplicar migração na produção, reescrever o histórico do Git ou fazer push forçado. Na VM, o agente só **sugere comandos de leitura**; o dono executa e devolve a saída mascarada.
+
+## 7. Verificação de 2026-12-14
+
+Resultado das leituras feitas na VM (sem IPs, hosts ou valores):
+
+- **Backup:** rodada diária da cron confirmada até o monitor do healthchecks.io (verde).
+- **Exposição:** Postgres e `/health` **não** publicados no host — só acessíveis pela rede interna do compose.
+- **SSH:** acesso só por chave, com senha e login interativo desativados.
+- **Firewall:** IPv4 com apenas a porta 22 aberta (além de ICMP, loopback e conexões estabelecidas); sem IPv6 público.
+- **Segredos:** `.env` com permissão 600 e senha do Postgres personalizada (não a padrão da imagem).
+- **Capacidade:** uso de disco, memória e volume de logs folgados — sem sinais de pressão.
