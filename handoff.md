@@ -107,3 +107,8 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 
 - Assinatura de commits: se um dia exigir, testar em PR descartável (doc avisa que Rebase and merge pode bloqear).
 - Backup: automatizado desde 2026-11-23 (detalhes na tabela de resiliência e em `docs/auditoria-infra.md` seção 2). Primeira rodada pela cron ainda a validar (conferir bucket + `backup-laro` verde depois das 04:00 UTC). Revogar/renovar a URL do PAR antes de expirar (2028). Se desligar ou trocar o fluxo, lembrar de limpar os segredos `~/.laro_par_url` / `~/.laro_backup_hc_url` na VM.
+- O backup no OCI é um **objeto único sobrescrito** (`laro-latest.sql.gz`), sem retenção por data: um backup corrompido/às vezes vazio sobrescreve o anterior. Há cópia local datada de 7 dias na VM, mas o bucket não guarda histórico.
+- `sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios: só são seguros no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca rodar à mão em produção** — apagariam rastreios/settings.
+- `load_database` (`event/on_ready.py`) apaga do banco os servidores ausentes de `bot.guilds`: se o Discord marcar um servidor como indisponível durante uma reconexão, o bot pode perder os rastreios/settings dele.
+- O Dependabot só altera `src/requirements.txt` e não atualiza `src/requirements.lock` (que é o que a imagem instala): a divergência entre os dois passa despercebida pela CI; renovar o lock manualmente ao atualizar dependências.
+- Sem rotação de logs do Docker nem limite de memória nos serviços do compose (consumo atual folgado na VM); revisitar se o disco/memória da VM apertarem.
