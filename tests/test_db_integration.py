@@ -15,6 +15,7 @@ criou — asyncio.run por teste fecharia o loop dela).
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,31 +189,41 @@ def test_db_upsert_reseta_notified_e_grava_ping_user(conn, run):
     assert row_depois['id_ping_user'] is None  # sem solo: volta ao ping da role
 
 
-# COMPORTAMENTO ATUAL DE RISCO: load_database apaga do banco o servidor ausente de
-# bot.guilds (mvp_guild, mvp_guild_log e guild) dentro de uma transação.
-# Risco conhecido (queda/indisponibilidade do Discord na reconexão); o PR 4 vai
-# mudar isso de propósito — este teste documenta o hoje e deve falhar quando mudar.
-def test_db_load_database_apaga_servidor_ausente_comportamento_atual(conn, run, monkeypatch):
-    from laro.service import entry_service
+# PROTEÇÃO NOVA (PR 4): queda do Discord simulada — bot.guilds vazio com
+# servidores e entradas no banco; load_database NÃO apaga nada e o aviso é
+# emitido. Linhas órfãs de mvp_guild não quebram load_db_entries (o código
+# itera guild_states, não as linhas do banco).
+def test_db_load_database_preserva_servidor_ausente_com_queda_do_discord(conn, run, caplog):
+    guild_a, guild_b = 888, 889
 
-    async def fake_load_db_entries(bot, c):
-        return None
+    async def seed(guild_id: int):
+        await conn.execute('INSERT INTO guild(id)VALUES($1)', guild_id)
+        await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)',
+            1,
+            guild_id,
+            42,
+        )
 
-    monkeypatch.setattr(entry_service, 'load_db_entries', fake_load_db_entries)
-    monkeypatch.setattr(channel_service, 'init_channel', AsyncMock())
+    async def scenario():
+        await seed(guild_a)
+        await seed(guild_b)
+        # Queda do Discord: bot.guilds vazio, mas 2 servidores com entradas no banco.
+        bot, _ = make_guild_bot(conn, guild_ids=[])
+        # load_db_entries REAL: as linhas órfãs são simplesmente ignoradas.
+        await load_database(bot, conn)
 
-    guild_id = 888
-    run(conn.execute('INSERT INTO guild(id)VALUES($1)', guild_id))
-    run(conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id))
-    run(conn.execute('INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)', 1, guild_id, 42))
+    with caplog.at_level(logging.WARNING, logger='laro.event.on_ready'):
+        run(scenario())
 
-    # O servidor 888 existe no banco mas não está em bot.guilds.
-    bot, _ = make_guild_bot(conn, guild_ids=[])
-    run(load_database(bot, conn))
-
-    for tabela, coluna in (('guild', 'id'), ('mvp_guild', 'id_guild'), ('mvp_guild_log', 'id_guild')):
-        n = run(conn.fetchval(f'SELECT count(*) FROM {tabela} WHERE {coluna}=$1', guild_id))
-        assert n == 0, f'{tabela} deveria ter sido apagada (comportamento atual de risco)'
+    for guild_id in (guild_a, guild_b):
+        for tabela, coluna in (('guild', 'id'), ('mvp_guild', 'id_guild'), ('mvp_guild_log', 'id_guild')):
+            n = run(conn.fetchval(f'SELECT count(*) FROM {tabela} WHERE {coluna}=$1', guild_id))
+            assert n > 0, f'{tabela} do servidor {guild_id} foi apagada — NÃO deveria'
+    avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(avisos) == 1
+    assert '2 servidor(es)' in avisos[0] and '888' in avisos[0] and '889' in avisos[0]
 
 
 def test_db_remove_apaga_as_tres_tabelas_e_deixa_o_resto(conn, run):
@@ -249,11 +260,111 @@ def test_db_join_duas_vezes_nao_duplica(conn, run):
 
     async def scenario():
         await on_guild_join(cast(discord.Guild, guild), bot)
-        await on_guild_join(cast(discord.Guild, guild), bot)
+        await on_guild_join(cast(discord.Guild, guild), bot)  # repetido: já conhecido, nada a fazer
 
     run(scenario())
 
     assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', 555)) == 1
+
+
+# Servidor que volta (saída anterior não rastreada pelo on_guild_remove, ou
+# qualquer resíduo): join novo limpa as linhas antigas e recomeça limpo.
+def test_db_join_novo_limpa_linhas_antigas_e_comeca_com_defaults(conn, run):
+    bot, guild_states = make_guild_bot(conn)
+    guild_id = 555
+
+    async def scenario():
+        # Resíduo de uma estadia anterior.
+        await conn.execute('INSERT INTO guild(id,custom,mobile)VALUES($1,FALSE,TRUE)', guild_id)
+        await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)',
+            1,
+            guild_id,
+            42,
+        )
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot)
+
+    run(scenario())
+
+    row = run(conn.fetchrow('SELECT * FROM guild WHERE id=$1', guild_id))
+    assert row['custom'] is True  # default do schema (o FALSE antigo sumiu)
+    assert row['mobile'] is False  # default do schema (o TRUE antigo sumiu)
+    assert row['id_mvp_channel'] is None
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 0
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild_log WHERE id_guild=$1', guild_id)) == 0
+    assert guild_id in guild_states  # estado criado só depois do commit
+
+
+# Join de servidor JÁ conhecido: zero mudança no banco (evento repetido não
+# pode apagar as linhas existentes).
+def test_db_join_conhecido_nao_toca_no_banco(conn, run):
+    bot, _ = make_guild_bot(conn)
+    guild_id = 555
+
+    async def scenario():
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot)
+        await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
+        bot2, guild_states = make_guild_bot(conn)
+        guild_states[guild_id] = GuildState(id_guild=guild_id)  # já conhecido
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot2)
+
+    run(scenario())
+
+    assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
+
+
+# Falha de banco no meio da transação do join: ROLLBACK real (Postgres) e
+# guild_states intacto — nada fica pela metade.
+def test_db_join_erro_de_banco_faz_rollback_e_mantem_memoria(conn, run):
+    class ConnQuebra:
+        """Delega ao conn real, mas quebra no INSERT (depois dos DELETEs)."""
+
+        def __init__(self, real):
+            self._real = real
+
+        def transaction(self):
+            return self._real.transaction()
+
+        async def execute(self, *args, **kwargs):
+            if 'INSERT' in args[0]:
+                raise RuntimeError('boom')
+            return await self._real.execute(*args, **kwargs)
+
+    bot, guild_states = make_guild_bot(conn)
+    guild_id = 555
+
+    async def seed():
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot)
+        await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
+
+    run(seed())
+
+    # Remove o estado para forçar o caminho de "join novo" com o conn que quebra.
+    bot2, guild_states2 = make_guild_bot(conn)
+    pool_quebra = FakePool(ConnQuebra(conn))
+    bot2 = cast(
+        Bot,
+        SimpleNamespace(
+            guilds=[],
+            guild_states=guild_states2,
+            mvp_list=[],
+            pool_acquire=pool_quebra.acquire,
+            pool_release=pool_quebra.release,
+        ),
+    )
+
+    async def falha():
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot2)
+
+    with pytest.raises(RuntimeError, match='boom'):
+        run(falha())
+
+    assert guild_id not in guild_states2  # memória intacta
+    # ROLLBACK provado: as linhas antigas do servidor continuam no banco.
+    assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
 
 
 # ---------------------------------------------------------------------------
