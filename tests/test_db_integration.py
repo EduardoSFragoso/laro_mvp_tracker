@@ -254,6 +254,51 @@ def test_db_remove_apaga_as_tres_tabelas_e_deixa_o_resto(conn, run):
     assert run(conn.fetchval('SELECT count(*) FROM mvp')) == 64  # catálogo global não é tocado
 
 
+# CARACTERIZAÇÃO (PR 5): servidor ausente no load_database só recupera
+# estado+entradas na PRÓXIMA carga (nova reconexão) — entre a queda e a
+# recarga, o servidor fica ignorado. O PR 5 resolve com on_guild_available.
+def test_db_servidor_ausente_volta_somente_na_proxima_carga(conn, run):
+    guild_id = 888
+
+    async def seed():
+        await conn.execute('INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild(id_mvp,id_guild,track_time,notified)VALUES($1,$2,now(),TRUE)',
+            1,
+            guild_id,
+        )
+        await conn.execute(
+            'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)',
+            1,
+            guild_id,
+            42,
+        )
+
+    async def carga(guild_ids):
+        bot, _ = make_guild_bot(conn, guild_ids=guild_ids)
+        for g in bot.guilds:  # type: ignore[attr-defined]
+            g.text_channels = []  # init_channel sai cedo (canal não encontrado)
+        bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
+        await load_database(bot, conn)
+        return bot
+
+    run(seed())
+
+    # Queda: load_database roda sem o servidor — linhas preservadas, sem estado.
+    run(carga([]))
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
+
+    # O servidor "volta" — mas hoje SÓ recupera o estado na próxima carga.
+    bot = run(carga([guild_id]))
+    guild_state = bot.guild_states[guild_id]  # type: ignore[attr-defined]
+    assert guild_state.custom is False
+    assert guild_state.mobile is True
+    channel_state = guild_state.channel_states[1]
+    assert [e.entry.id for e in channel_state.entry_states] == [1]
+    assert channel_state.entry_states[0].notified is True  # restaurado (sem re-ping)
+    assert [log.entry.id for log in channel_state.entry_logs] == [1]
+
+
 def test_db_join_duas_vezes_nao_duplica(conn, run):
     bot, _ = make_guild_bot(conn)
     guild = SimpleNamespace(id=555, name='G555')

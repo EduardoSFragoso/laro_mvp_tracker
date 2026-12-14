@@ -138,6 +138,25 @@ def test_load_database_preserva_servidor_ausente_e_emite_aviso(caplog):
     assert bot.guild_states[1].custom is True
 
 
+# CARACTERIZAÇÃO (PR 5): servidor no banco e ausente de bot.guilds no
+# load_database continua SEM GuildState mesmo depois de "voltar" (aparecer
+# em bot.guilds). Hoje ele só recupera o estado na próxima carga (nova
+# reconexão): on_message responde "Bot is still starting up" (get_guild_state
+# None) e o TrackTimer o pula (continue). O PR 5 resolve com on_guild_available.
+def test_servidor_que_volta_depois_do_load_continua_sem_estado():
+    bot, pool_acquire, _ = make_bot([1])
+    conn = FakeConn([guild_row(1), guild_row(2)])
+    pool_acquire.return_value = conn
+
+    asyncio.run(load_database(bot, conn))
+
+    # O servidor 2 "volta": aparece em bot.guilds depois da carga.
+    bot.guilds.append(SimpleNamespace(id=2, name='G2'))
+
+    assert 2 in [g.id for g in bot.guilds]
+    assert bot.guild_states.get(2) is None  # segue sem estado até a próxima carga
+
+
 # Falha de banco durante a carga: o erro propaga (on_ready fecha o bot).
 # O guild_state de cada servidor é criado ANTES do INSERT dele (comportamento
 # pré-existente), então servidores já processados — inclusive o que falhou —
