@@ -46,7 +46,7 @@ git log --all --diff-filter=A --name-only --format= | grep -Ei '\.env|\.pem|\.ke
 - **Backup automático diário** (implementado em 2026-11-23, validado também manualmente):
   - Script na VM: `~/backup_laro.sh` — `pg_dump` (usuário/banco lidos do env do container, nada sensível no script) → `gzip` → cópia datada em `~/backup_laro/` → upload pro OCI → rotação local (apaga cópias com mais de 7 dias).
   - Cron na VM: `0 4 * * *` (04:00 UTC), erros em `~/backup_laro/cron.log`. Detalhe: o pacote `cron` não vem instalado nessa Ubuntu enxuta (`sudo apt install cron`).
-  - Upload: bucket OCI **`laro-db-backups`** (privado, Standard, namespace `grrpuxkseyeg`, dentro da cota Always Free de 20 GiB), objeto único `laro-latest.sql.gz` **sobrescrito** a cada rodada (~3 KB hoje).
+  - Upload: bucket OCI **`laro-db-backups`** (privado, Standard, namespace omitido, dentro da cota Always Free de 20 GiB), objeto único `laro-latest.sql.gz` **sobrescrito** a cada rodada (~3 KB hoje).
   - Credencial de upload: **PAR de escrita** (*Pre-Authenticated Request*, criado em bucket → aba **Management** → *Create pre-authenticated request*, target `Object` = `laro-latest.sql.gz`, expira 2028). Quem comprometer a VM só consegue sobrescrever o backup, não ler nada; a URL é revogável na mesma tela. A URL fica em `~/.laro_par_url` (perm 600, fora do repo) — nunca colar em chat, log ou versionamento.
   - Monitoramento do backup: check `backup-laro` no healthchecks.io (cron `0 4 * * *`, grace 1h) — fica vermelho se o backup não rodar. A URL de ping fica em `~/.laro_backup_hc_url` (perm 600, fora do repo).
   - Restore: baixar o objeto do bucket (console → aba Objects → *Download*, ou PAR de leitura temporário) e aplicar o mesmo procedimento de restore validado abaixo.
