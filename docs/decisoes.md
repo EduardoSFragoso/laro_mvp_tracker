@@ -95,7 +95,7 @@ Comandos de configuração (`!timezone`, `!unsettimezone`, `!setmvpchannel`, `!u
 
 ## Renome do pacote para `laro`
 
-O bot era derivado do Yellow Tracker e herdou o pacote `src/yellowtracker`, o `sql/yellowtracker.sql` e os nomes de log. Para deixar o código com identidade própria: pacote renomeado para `src/laro`, SQL para `sql/laro.sql` e `fly.toml`/`pyproject.toml` para `laro` — apenas renome (nenhum comportamento muda). As referências históricas ao Yellow Tracker de origem ficam nos READMEs/decisões.
+O bot era derivado do Yellow Tracker e herdou o pacote `src/yellowtracker`, o `sql/yellowtracker.sql` e os nomes de log. Para deixar o código com identidade própria: pacote renomeado para `src/laro`, SQL para `sql/laro.sql` e `pyproject.toml` para `laro` — apenas renome (nenhum comportamento muda). As referências históricas ao Yellow Tracker de origem ficam nos READMEs/decisões. (O arquivo de config do serviço de hospedagem usado só pelo projeto original foi removido em 2026-12 — o deploy é Docker Compose em VM Oracle.)
 
 ## Monitoramento para o deploy (VM Oracle)
 
