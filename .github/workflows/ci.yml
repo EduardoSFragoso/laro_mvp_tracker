@@ -51,7 +51,7 @@ jobs:
       - name: Testes
         run: pytest -q
         env:
-          TEST_DATABASE_URL: postgresql://postgres:laro_test@postgres:5432/laro_test
+          TEST_DATABASE_URL: postgresql://postgres:laro_test@127.0.0.1:5432/laro_test
       - name: Validar schema e seed SQL
         run: python scripts/validate_sql.py
 
