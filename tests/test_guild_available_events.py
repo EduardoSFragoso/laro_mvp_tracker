@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import discord
 
 from laro.domain.bot import Bot
+from laro.domain.models import GuildState
 from laro.event.on_guild_available import on_guild_available
 from laro.event.on_guild_unavailable import on_guild_unavailable
 
@@ -80,7 +81,7 @@ def test_on_guild_available_sem_linha_insere_com_defaults_sem_delete():
     asyncio.run(on_guild_available(cast(discord.Guild, make_guild(1)), bot))
 
     sqls = [c.args[0] for c in conn.execute.await_args_list]
-    assert sqls == ['INSERT INTO guild(id)VALUES($1)']
+    assert sqls == ['INSERT INTO guild(id)VALUES($1) ON CONFLICT (id) DO NOTHING']
     assert 1 in guild_states
     assert guild_states[1].custom is True  # default do schema
 
@@ -99,12 +100,19 @@ def test_on_guild_available_repetido_nao_toca_no_banco():
     assert 1 in guild_states
 
 
-# on_guild_unavailable é só log: nada em guild_states, nenhuma chamada ao banco.
+# on_guild_unavailable é só log: nada em guild_states (mesmos objetos, nada
+# removido nem substituído) e nenhuma chamada ao banco.
 def test_on_guild_unavailable_nao_muda_estado_nem_banco():
     conn = make_conn()
     bot, guild_states = make_bot(conn)
+    estado_1 = GuildState(id_guild=1)
+    estado_2 = GuildState(id_guild=2)
+    guild_states[1] = estado_1
+    guild_states[2] = estado_2
     bot.pool_acquire = AsyncMock(side_effect=AssertionError('não deveria tocar no banco'))  # type: ignore[misc]
 
     asyncio.run(on_guild_unavailable(cast(discord.Guild, make_guild(1)), bot))
 
-    assert guild_states == {}
+    # Os dois estados continuam no dicionário, como os MESMOS objetos.
+    assert guild_states[1] is estado_1
+    assert guild_states[2] is estado_2

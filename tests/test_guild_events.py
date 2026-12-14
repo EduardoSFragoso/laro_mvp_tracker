@@ -107,7 +107,7 @@ def test_on_guild_join_novo_insere_linha_com_defaults():
     asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
     sqls = [c.args[0] for c in conn.execute.await_args_list]
-    assert sqls == ['INSERT INTO guild(id)VALUES($1)']
+    assert sqls == ['INSERT INTO guild(id)VALUES($1) ON CONFLICT (id) DO NOTHING']
     assert conn.execute.await_args_list[0].args[1] == 1
     # Estado novo, com os defaults do schema.
     assert guild_states[1].custom is True

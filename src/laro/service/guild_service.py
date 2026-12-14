@@ -79,7 +79,10 @@ async def ensure_guild_state(bot: Bot, guild: discord.Guild) -> None:
         db_guild = await conn.fetchrow('SELECT * FROM guild WHERE id=$1', guild.id)
         guild_state = GuildState(id_guild=guild.id)
         if db_guild is None:
-            await conn.execute('INSERT INTO guild(id)VALUES($1)', guild.id)
+            # ON CONFLICT: join e available simultâneos do mesmo servidor (duas
+            # corrotinas correndo antes de o estado entrar em guild_states) não
+            # podem levantar duplicate key — só um dos INSERTs vale.
+            await conn.execute('INSERT INTO guild(id)VALUES($1) ON CONFLICT (id) DO NOTHING', guild.id)
         else:
             aplicar_linha_db(guild_state, db_guild)
         await restaurar_entradas_e_logs(bot, guild_state, conn)

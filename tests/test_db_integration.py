@@ -34,7 +34,7 @@ from laro.event.on_guild_available import on_guild_available
 from laro.event.on_guild_join import on_guild_join
 from laro.event.on_guild_remove import on_guild_remove
 from laro.event.on_ready import load_database
-from laro.service import channel_service
+from laro.service import channel_service, guild_service
 from laro.service.tracking_service import update_track_time
 
 
@@ -634,3 +634,39 @@ def test_db_nenhum_caminho_de_entrada_executa_delete(conn, run):
 
     assert deletes_entrada == [], f'DELETE em caminho de entrada/retorno: {deletes_entrada}'
     assert len(deletes_remove) == 3
+
+
+# Join/available SIMULTÂNEOS do mesmo servidor novo: com pool real (duas
+# conexões), as duas corrotinas leem a tabela antes de qualquer INSERT; o
+# ON CONFLICT (id) DO NOTHING garante que a corrida não levante duplicate
+# key. Fica UMA linha em guild e o servidor entra em guild_states.
+def test_db_ensure_simultaneo_servidor_novo_nao_duplica_nem_levanta_erro(conn, run):
+    guild_id = 999
+
+    async def scenario():
+        pool = await asyncpg.create_pool(TEST_DATABASE_URL, min_size=2, max_size=2)
+        try:
+            bot = cast(
+                Bot,
+                SimpleNamespace(
+                    guilds=[],
+                    guild_states={},
+                    mvp_list=[],
+                    pool_acquire=pool.acquire,
+                    pool_release=pool.release,
+                ),
+            )
+            guild_a = cast(discord.Guild, SimpleNamespace(id=guild_id, name='G999'))
+            guild_b = cast(discord.Guild, SimpleNamespace(id=guild_id, name='G999'))
+            await asyncio.gather(
+                guild_service.ensure_guild_state(bot, guild_a),
+                guild_service.ensure_guild_state(bot, guild_b),
+            )
+            return bot
+        finally:
+            await pool.close()
+
+    bot = run(scenario())
+
+    assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
+    assert guild_id in bot.guild_states
