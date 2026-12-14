@@ -8,8 +8,10 @@ import discord
 from laro.config import load_settings
 from laro.domain.bot import Bot
 from laro.domain.exceptions import BotConfigurationError
+from laro.event.on_guild_available import on_guild_available as on_guild_available_evt
 from laro.event.on_guild_join import on_guild_join as on_guild_join_evt
 from laro.event.on_guild_remove import on_guild_remove as on_guild_remove_evt
+from laro.event.on_guild_unavailable import on_guild_unavailable as on_guild_unavailable_evt
 from laro.event.on_message import on_message as on_message_evt
 from laro.event.on_ready import on_ready as on_ready_evt
 
@@ -43,6 +45,16 @@ async def on_guild_join(guild):
 @bot.event
 async def on_guild_remove(guild):
     await on_guild_remove_evt(guild, bot)
+
+
+@bot.event
+async def on_guild_available(guild):
+    await on_guild_available_evt(guild, bot)
+
+
+@bot.event
+async def on_guild_unavailable(guild):
+    await on_guild_unavailable_evt(guild, bot)
 
 
 async def _run_bot(bot: Bot) -> None:
