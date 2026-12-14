@@ -51,21 +51,63 @@ def make_guild(id_guild: int) -> SimpleNamespace:
     return SimpleNamespace(id=id_guild, name=f'G{id_guild}')
 
 
-# Join: INSERT ... ON CONFLICT DO NOTHING e guild_state criado; join repetido não levanta erro.
-def test_on_guild_join_insere_com_conflict_do_nothing_e_cria_estado():
+# Join: servidor já em guild_states => zero chamadas ao banco (evento repetido
+# ou espúrio não pode apagar nada). Servidor novo: limpeza das linhas antigas
+# + INSERT numa ÚNICA transação e estado criado só depois do commit; join
+# repetido (agora já conhecido) não levanta erro nem toca no banco.
+def test_on_guild_join_servidor_conhecido_nao_toca_no_banco():
+    conn = make_conn()
+    bot, guild_states, _pool_release = make_bot(conn, guild_state_ids=[1])
+
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+
+    assert conn.execute.await_count == 0
+    assert conn.transaction.call_count == 0
+
+
+def test_on_guild_join_novo_limpa_linhas_antigas_e_insere_numa_transacao():
     conn = make_conn()
     bot, guild_states, _pool_release = make_bot(conn)
 
     asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
-    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
     calls = conn.execute.await_args_list
-    assert len(calls) == 2
-    sql = calls[0].args[0]
-    assert 'INSERT INTO guild(id)VALUES($1) ON CONFLICT (id) DO NOTHING' in sql
-    assert calls[0].args[1] == 1
-    # Estado em memória criado (e recriado no join repetido, sem erro).
+    assert len(calls) == 4  # 3 DELETEs + 1 INSERT, todos na mesma transação
+    sqls = [c.args[0] for c in calls]
+    assert sqls == [
+        'DELETE FROM mvp_guild WHERE id_guild=$1',
+        'DELETE FROM mvp_guild_log WHERE id_guild=$1',
+        'DELETE FROM guild WHERE id=$1',
+        'INSERT INTO guild(id)VALUES($1)',
+    ]
+    assert {c.args[1] for c in calls} == {1}
+    assert conn.transaction.call_count == 1
+    # Estado em memória criado só depois da transação.
     assert 1 in guild_states
+
+
+def test_on_guild_join_repetido_nao_levanta_erro_nem_toca_no_banco():
+    conn = make_conn()
+    bot, guild_states, _pool_release = make_bot(conn)
+
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+    primeira = conn.execute.await_count
+
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+
+    assert conn.execute.await_count == primeira  # nada novo no banco
+    assert 1 in guild_states
+
+
+def test_on_guild_join_erro_de_banco_mantem_memoria_intacta():
+    conn = make_conn(execute_side_effect=Exception('boom'))
+    bot, guild_states, pool_release = make_bot(conn)
+
+    with pytest.raises(Exception, match='boom'):
+        asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+
+    assert 1 not in guild_states  # estado criado só depois do commit
+    pool_release.assert_awaited_once_with(conn)  # conexão devolvida mesmo com erro
 
 
 # Remove: apaga mvp_guild, mvp_guild_log e guild numa transação e faz pop do guild_state.
