@@ -55,6 +55,18 @@ def test_ci_todo_uses_e_sha_de_40_com_comentario_de_versao():
             assert match, f'uses sem SHA de 40 hex + comentário de versão: {uses!r}'
 
 
+def test_ci_todo_checkout_tem_persist_credentials_false():
+    # Sem credencial persistida no workspace: o token do checkout não pode
+    # vazar para steps seguintes (auditoria).
+    for nome, job in carregar_ci()['jobs'].items():
+        for step in job.get('steps', []):
+            uses = step.get('uses') or ''
+            if not uses.startswith('actions/checkout'):
+                continue
+            persist = step.get('with', {}).get('persist-credentials')
+            assert persist is False, f'job {nome}: {uses} sem persist-credentials: false'
+
+
 def test_ci_permissions_do_topo_e_somente_contents_read():
     ci = carregar_ci()
     assert ci['permissions'] == {'contents': 'read'}
