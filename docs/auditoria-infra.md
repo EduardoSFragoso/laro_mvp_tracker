@@ -141,6 +141,6 @@ Resultado das leituras feitas na VM (sem IPs, hosts ou valores):
 - **Backup:** rodada diária da cron confirmada até o monitor do healthchecks.io (verde).
 - **Exposição:** Postgres e `/health` **não** publicados no host — só acessíveis pela rede interna do compose.
 - **SSH:** acesso só por chave, com senha e login interativo desativados.
-- **Firewall:** IPv4 com apenas a porta 22 aberta (além de ICMP, loopback e conexões estabelecidas); sem IPv6 público.
+- **Firewall:** IPv4 com apenas a porta 22 aberta (além de ICMP, loopback e conexões estabelecidas); sem IPv6 público. No IPv6, o ip6tables está sem regras (política ACCEPT) e o rpcbind escuta na porta 111 — sem exposição hoje por não haver IPv6 público, mas passam a valer se um IPv6 público for ativado no futuro.
 - **Segredos:** `.env` com permissão 600 e senha do Postgres personalizada (não a padrão da imagem).
 - **Capacidade:** uso de disco, memória e volume de logs folgados — sem sinais de pressão.
