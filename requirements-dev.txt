@@ -1,7 +1,9 @@
 # Ferramentas de desenvolvimento/CI, todas com versão fixa.
-# Versões com 14+ dias de publicadas (política da auditoria); ao subir uma
-# aqui, confira a data de release no PyPI. sqlglot alimenta o
-# scripts/validate_sql.py; PyYAML alimenta tests/test_ci_artefatos.py.
+# Política: só subir versão publicada há 14+ dias (confira a data no PyPI).
+# Exceção registrada: sqlglot==30.37.0 (publicado em 2026-12-02, <14 dias) —
+# já fixado antes pelo Dependabot e mantido.
+# sqlglot alimenta o scripts/validate_sql.py; PyYAML alimenta
+# tests/test_ci_artefatos.py.
 pytest==9.2.0
 ruff==0.17.6
 pyright==1.1.414
