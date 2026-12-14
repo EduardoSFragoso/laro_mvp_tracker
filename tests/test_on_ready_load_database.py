@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -114,43 +115,44 @@ def test_load_database_mantem_presente_e_insere_novo():
     assert deletes == []
 
 
-# COMPORTAMENTO ATUAL DE RISCO: servidor no banco e ausente de bot.guilds é apagado
-# (mvp_guild, mvp_guild_log e guild) dentro de UMA transação.
-# Risco conhecido: se o Discord reportar um servidor como indisponível na reconexão,
-# este bloco remove os rastreios dele. O PR 4 vai mudar esse comportamento de propósito;
-# até lá, este teste documenta o que acontece hoje e DEVE falhar quando o PR 4 mudar.
-def test_load_database_apaga_servidor_ausente_comportamento_atual():
+# Servidor no banco e ausente de bot.guilds é PRESERVADO (sem DELETE) e o
+# aviso de órfãos é emitido. Proteção contra queda do Discord: GUILD_DELETE
+# com unavailable=true não dispara guild_remove (ver test_discord_state_artefato.py),
+# e on_ready roda a cada reconexão — apagar destruiria rastreios de servidores ativos.
+def test_load_database_preserva_servidor_ausente_e_emite_aviso(caplog):
     bot, pool_acquire, _ = make_bot([1])
     conn = FakeConn([guild_row(1), guild_row(2)])
     pool_acquire.return_value = conn
 
-    asyncio.run(load_database(bot, conn))
+    with caplog.at_level(logging.WARNING, logger='laro.event.on_ready'):
+        asyncio.run(load_database(bot, conn))
 
-    deletes = [(sql, args) for sql, args in conn.executes if 'DELETE' in sql]
-    assert len(deletes) == 3
-    sqls = ' | '.join(sql for sql, args in deletes)
-    assert 'DELETE FROM mvp_guild WHERE id_guild=$1' in sqls
-    assert 'DELETE FROM mvp_guild_log WHERE id_guild=$1' in sqls
-    assert 'DELETE FROM guild WHERE id=$1' in sqls
-    # Os três DELETEs miram o servidor ausente (2), nunca o presente (1).
-    assert {args[0] for sql, args in deletes} == {2}
-    # E tudo aconteceu dentro de UMA transação.
-    assert conn.transactions == 1
-    # O servidor presente continua carregado.
+    # Nenhum DELETE: o servidor ausente (2) e suas entradas ficam no banco.
+    assert [sql for sql, args in conn.executes if 'DELETE' in sql] == []
+    # Aviso único com quantidade e IDs dos órfãos.
+    avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(avisos) == 1
+    assert '1 servidor(es)' in avisos[0] and '2' in avisos[0]
+    # O servidor presente continua carregado normalmente.
     assert 1 in bot.guild_states
+    assert bot.guild_states[1].custom is True
 
 
-# Falha de banco durante o cleanup não deixa guild_states pela metade: hoje o erro
-# propaga ANTES do loop que cria estados, e on_ready fecha o bot — nada é carregado.
-def test_load_database_falha_de_banco_antes_de_criar_estados():
-    # O servidor 3 existe no banco e não está em bot.guilds: o cleanup dele
-    # é o primeiro execute, e é ele que falha.
+# Falha de banco durante a carga: o erro propaga (on_ready fecha o bot).
+# O guild_state de cada servidor é criado ANTES do INSERT dele (comportamento
+# pré-existente), então servidores já processados — inclusive o que falhou —
+# ficam em memória sem a linha no banco; na reconexão seguinte a carga recomeça.
+def test_load_database_falha_de_banco_durante_a_carga():
+    # O servidor 3 existe no banco e não está em bot.guilds (órfão, só aviso);
+    # o servidor 2 é novo: o INSERT dele é o primeiro execute e é ele que falha.
     bot, pool_acquire, _ = make_bot([1, 2])
-    conn = FakeConn([guild_row(1), guild_row(2), guild_row(3)], execute_side_effect=Exception('boom'))
+    conn = FakeConn([guild_row(1), guild_row(3)], execute_side_effect=Exception('boom'))
     pool_acquire.return_value = conn
 
     with pytest.raises(Exception, match='boom'):
         asyncio.run(load_database(bot, conn))
 
-    # Comportamento atual: nenhum guild_state é criado (o erro vem antes do loop de carga).
-    assert bot.guild_states == {}
+    # Servidor já carregado com settings do banco (1) continua lá;
+    # o novo (2) ficou em memória com defaults, sem a linha correspondente.
+    assert bot.guild_states[1].custom is True
+    assert 2 in bot.guild_states

@@ -55,12 +55,24 @@ async def load_database(bot: Bot, conn) -> None:
 
     log.info('Load servers settings.')
     db_guild_list = await conn.fetch('SELECT * FROM guild')
-    for db_guild in db_guild_list:
-        if channel_service.get_guild_from_bot(bot, db_guild['id']) is None:
-            async with conn.transaction():
-                await conn.execute('DELETE FROM mvp_guild WHERE id_guild=$1', db_guild['id'])
-                await conn.execute('DELETE FROM mvp_guild_log WHERE id_guild=$1', db_guild['id'])
-                await conn.execute('DELETE FROM guild WHERE id=$1', db_guild['id'])
+    # NÃO há limpeza automática: servidor no banco e ausente de bot.guilds
+    # é mantido. O Discord reporta servidores como indisponíveis durante
+    # quedas de gateway (GUILD_DELETE com unavailable=true não dispara
+    # guild_remove), e on_ready roda a cada reconexão — apagar aqui
+    # destruiria rastreios de servidores que continuam ativos. A saída real
+    # do bot é coberta pelo on_guild_remove. Órfãos reais (bot expulso
+    # enquanto o gateway estava fora) precisam de limpeza MANUAL, com backup
+    # e confirmação do dono (ver handoff.md, seção "Servidores órfãos").
+    orfaos = [
+        db_guild['id'] for db_guild in db_guild_list if channel_service.get_guild_from_bot(bot, db_guild['id']) is None
+    ]
+    if orfaos:
+        log.warning(
+            '%d servidor(es) no banco sem correspondência em bot.guilds '
+            '(provável indisponibilidade do Discord); linhas PRESERVADAS: %s',
+            len(orfaos),
+            ', '.join(str(id_guild) for id_guild in sorted(orfaos)),
+        )
     for guild in bot.guilds:
         guild_state = GuildState(id_guild=guild.id)
         bot.guild_states[guild.id] = guild_state
