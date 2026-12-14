@@ -34,7 +34,7 @@ pyrightconfig.json          # basic mode, venvPath .venv, src+tests
 ## Comandos de dev (PC)
 
 ```bash
-pip install -r src/requirements.lock -r requirements-dev.txt pytest ruff pyright
+pip install -r src/requirements.txt -r requirements-dev.txt
 .venv/Scripts/python.exe -m pytest -q
 .venv/Scripts/ruff.exe check .
 .venv/Scripts/ruff.exe format --check .
@@ -88,7 +88,15 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 - Gate de admin: `ADMIN_COMMANDS` em `event/on_message.py` (`!timezone`, `!unsettimezone`, `!setmvpchannel`, `!unsetmvpchannel`, `!setpingrole`, `!unsetpingrole`, `!clean`, `!mobile`) exigem a permissão **Gerenciar Servidor** do usuário. `!track`, `!woe` e `!settings` (leitura) ficaram abertos.
 - Botões de confirmação de `!clean` e `!setmvpchannel`: só o administrador que iniciou a ação pode confirmar ou cancelar, e ele precisa manter **Gerenciar Servidor** até interagir.
 - Menções são desativadas por padrão no cliente Discord (`AllowedMentions.none()`); o ping explícito da role de notificação continua permitido quando configurado.
-- Docker instala `src/requirements.lock`; ao atualizar dependências, manter o lockfile coerente com `src/requirements.txt`. `.dockerignore` exclui `.env`, arquivos de chave privada e diretórios locais de desenvolvimento.
+- Docker instala `src/requirements.txt` (closure completo pinado). `.dockerignore` exclui `.env`, arquivos de chave privada e diretórios locais de desenvolvimento.
+
+### Dependências (runtime e dev) — unificado em 2026-12-14
+
+- **Runtime:** `src/requirements.txt` é o ÚNICO arquivo de runtime — closure completo (diretas + transitivas), tudo `==`, com as diretas listadas no cabeçalho. É o que o Dockerfile instala, o que a CI testa e o que o Dependabot atualiza. Para adicionar uma dependência direta: inclua o pin no arquivo + na lista de diretas do cabeçalho (e nada mais — transitivas entram via PR do Dependabot).
+- **Dev:** `requirements-dev.txt` fixa pytest, ruff, pyright, pip-audit, PyYAML e sqlglot. Política: só subir versão publicada há 14+ dias (conferir data no PyPI). PyYAML é a única ferramenta nova da auditoria (motivo: `tests/test_ci_artefatos.py` lê o ci.yml/dependabot.yml reais — rede de segurança, registrada conforme AGENTS.md).
+- **Dependabot (`.github/dependabot.yml`):** 4 ecossistemas — pip `/src` (runtime, bumps agrupados num único PR semanal via `groups`, `cooldown` `default-days: 7`), pip `/` (dev), `github-actions` (atualiza actions fixadas por SHA, mantendo o comentário de versão) e `docker`.
+- **CI:** actions por SHA de 40 hex com comentário de versão, `persist-credentials: false`, `timeout-minutes: 10` por job, todo `pip install` só via `-r`. Job `docker` (informativo, não exigido pelo ruleset): build da imagem + smoke de imports. **A imagem nova só entra em produção no próximo deploy do dono** — o merge deste PR não muda o container da VM.
+- Guardiões: `tests/test_ci_artefatos.py` carrega os artefatos reais e falha se alguém reabrir um achado (tag em vez de SHA, pacote solto no pip install, `>=` nos requirements, Dockerfile apontando para arquivo inexistente, job renomeado etc.).
 - Painel do canal de tracking: embed amarela única com `title` 👑 MVPs + `thumbnail`; `!mobile` alterna entre 3 colunas e layout 1 coluna. Discord **não** permite `#` headers nem fonte custom em embed (testado em 2026-11; preview de 2 embeds foi rejeitado pelo dono — manter formato atual).
 - `on_ready` reutiliza `bot.pool` após reconexões do gateway; não criar pool substituto sem fechar o atual. `tracker_ready` volta a `False` enquanto a conexão é revalidada.
 - `app.main` supervisiona os workers com `asyncio.TaskGroup`, fecha o cliente e o pool na saída; falha fatal ao inicializar o banco fecha o bot e deixa o healthcheck sinalizar a indisponibilidade.
@@ -107,7 +115,7 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 
 - `bot.user` e `message.guild` podem ser `None` — todos os handlers atuais já têm guard; pyright basic pega regressões.
 - Na VM, `GUILD_ID` vazio crasha (corrigido na PR #9: env vazias viram defaults); o valor real está no `.env` da VM.
-- O pyright resolve imports via `.venv` (`venvPath`); em CI o job `types` cria `.venv` e instala também `pytest` (não está no lockfile).
+- O pyright resolve imports via `.venv` (`venvPath`); em CI o job `types` cria `.venv` e instala `-r src/requirements.txt -r requirements-dev.txt`.
 - VM E2.1.Micro tem 1 GB RAM — cuidado com sidecars pesados (autoheal ~10 MB, ok).
 - `.env` da VM: senha do Postgres definida manualmente no setup (símbolos `$`, `@`, `:/` perigosos em shell); guardada no gerenciador de senhas do dono.
 - `cron` não vem instalada na VM Ubuntu (miniatura Oracle): `sudo apt install cron` antes de criar crontab.
@@ -131,5 +139,5 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 - O backup no OCI é um **objeto único sobrescrito** (`laro-latest.sql.gz`), sem retenção por data: um backup corrompido ou vazio sobrescreve o anterior. Há cópia local datada de 7 dias na VM, mas o bucket não guarda histórico.
 - `sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios: só são seguros no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca rodar à mão em produção** — apagariam rastreios/settings.
 - `load_database` (`event/on_ready.py`) apaga do banco os servidores ausentes de `bot.guilds`: se o Discord marcar um servidor como indisponível durante uma reconexão, o bot pode perder os rastreios/settings dele.
-- O Dependabot só altera `src/requirements.txt` e não atualiza `src/requirements.lock` (que é o que a imagem instala): a divergência entre os dois passa despercebida pela CI; renovar o lock manualmente ao atualizar dependências.
+- ~~O Dependabot só altera `src/requirements.txt` e não atualiza o lock da imagem~~ **Resolvido em 2026-12-14**: há um único arquivo de runtime (`src/requirements.txt`, closure completo) — o que o Dependabot altera é o que a imagem instala (seção "Dependências" acima).
 - Sem rotação de logs do Docker nem limite de memória nos serviços do compose (consumo atual folgado na VM); revisitar se o disco/memória da VM apertarem.
