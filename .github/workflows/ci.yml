@@ -20,6 +20,21 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.13', '3.14', '3.15']
+    # Postgres efêmero SÓ para os testes de integração (tests/test_db_integration.py):
+    # banco laro_test, descartável, nunca o de produção.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: laro_test
+          POSTGRES_PASSWORD: laro_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d laro_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -35,6 +50,8 @@ jobs:
         run: ruff format --check .
       - name: Testes
         run: pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:laro_test@postgres:5432/laro_test
       - name: Validar schema e seed SQL
         run: python scripts/validate_sql.py
 
