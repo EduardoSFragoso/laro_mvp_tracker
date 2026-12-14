@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import discord
 
+from laro.domain.bot import Bot
 from laro.event import on_message as on_message_module
 
 
@@ -13,28 +15,32 @@ OWNER_ID = 7
 BOT_ID = 999
 
 
-def make_dm_channel() -> discord.DMChannel:
-    # Subclasse (DMChannel usa __slots__): passa nos isinstance e permite gravar o .send.
-    class FakeDMChannel(discord.DMChannel):
-        def __init__(self):
-            self.send = AsyncMock()
+class FakeDMChannel(discord.DMChannel):
+    """Subclasse (DMChannel usa __slots__): passa nos isinstance e grava o .send."""
 
-    return FakeDMChannel()
+    send: AsyncMock  # anotação sobrepõe o método herdado para o pyright
 
-
-def make_message(content: str, author_id: int = OWNER_ID) -> SimpleNamespace:
-    return SimpleNamespace(content=content, author=SimpleNamespace(id=author_id), channel=make_dm_channel())
+    def __init__(self):
+        self.send = AsyncMock()
 
 
-def make_bot(guilds: list | None = None, command_prefix: str = '!') -> SimpleNamespace:
-    return SimpleNamespace(
-        user=SimpleNamespace(id=BOT_ID),
-        application=SimpleNamespace(owner=SimpleNamespace(id=OWNER_ID)),
-        guilds=guilds or [],
-        get_guild_state=lambda _guild_id: None,
-        fetch_user=AsyncMock(),
-        settings=SimpleNamespace(command_prefix=command_prefix),
-        tracker_ready=True,
+def make_message(content: str, author_id: int = OWNER_ID) -> tuple[discord.Message, FakeDMChannel]:
+    message = SimpleNamespace(content=content, author=SimpleNamespace(id=author_id), channel=FakeDMChannel())
+    return cast(discord.Message, message), cast(FakeDMChannel, message.channel)
+
+
+def make_bot(guilds: list | None = None, command_prefix: str = '!') -> Bot:
+    return cast(
+        Bot,
+        SimpleNamespace(
+            user=SimpleNamespace(id=BOT_ID),
+            application=SimpleNamespace(owner=SimpleNamespace(id=OWNER_ID)),
+            guilds=guilds or [],
+            get_guild_state=lambda _guild_id: None,
+            fetch_user=AsyncMock(),
+            settings=SimpleNamespace(command_prefix=command_prefix),
+            tracker_ready=True,
+        ),
     )
 
 
@@ -47,12 +53,12 @@ class FakeMember:
 def test_dm_owner_guilds():
     guild = SimpleNamespace(id=1, name='G1', owner_id=OWNER_ID, fetch_member=AsyncMock(return_value=FakeMember()))
     bot = make_bot(guilds=[guild])
-    message = make_message('!guilds')
+    message, channel = make_message('!guilds')
 
     asyncio.run(on_message_module.on_message(bot, message))
 
-    message.channel.send.assert_awaited_once()
-    embed = message.channel.send.await_args.kwargs['embed']
+    channel.send.assert_awaited_once()
+    embed = channel.send.await_args.kwargs['embed']
     assert embed.title == 'Guilds'
     assert 'G1 | Dona | 1' in embed.fields[0].value
 
@@ -60,21 +66,21 @@ def test_dm_owner_guilds():
 # !sync em DM responde o texto fixo atual.
 def test_dm_owner_sync():
     bot = make_bot()
-    message = make_message('!sync')
+    message, channel = make_message('!sync')
 
     asyncio.run(on_message_module.on_message(bot, message))
 
-    message.channel.send.assert_awaited_once_with('Slash commands are no longer used (commands are prefix-based).')
+    channel.send.assert_awaited_once_with('Slash commands are no longer used (commands are prefix-based).')
 
 
 # !channels em DM responde com o embed de canais (vazio quando sem guild_state).
 def test_dm_owner_channels():
     bot = make_bot()
-    message = make_message('!channels')
+    message, channel = make_message('!channels')
 
     asyncio.run(on_message_module.on_message(bot, message))
 
-    embed = message.channel.send.await_args.kwargs['embed']
+    embed = channel.send.await_args.kwargs['embed']
     assert embed.title == 'Channels'
     assert embed.fields[0].value == 'Empty'
 
@@ -91,36 +97,36 @@ def test_dm_owner_notify_envia_uma_dm_por_dono_unico():
     ]
     bot = make_bot(guilds=guilds)
     bot.fetch_user = AsyncMock(side_effect=lambda user_id: users.get(user_id))
-    message = make_message('!notify manutencao')
+    message, channel = make_message('!notify manutencao')
 
     asyncio.run(on_message_module.on_message(bot, message))
 
     users[11].send.assert_awaited_once()  # dono repetido recebe UMA DM
     users[22].send.assert_awaited_once()
-    message.channel.send.assert_awaited_once_with('Notification sent to 2 users.')
+    channel.send.assert_awaited_once_with('Notification sent to 2 users.')
 
 
 # !notify sem texto retorna sem enviar nada.
 def test_dm_owner_notify_sem_texto_nao_envia():
     bot = make_bot()
-    message = make_message('!notify')
+    message, channel = make_message('!notify')
 
     asyncio.run(on_message_module.on_message(bot, message))
 
-    message.channel.send.assert_not_awaited()
-    bot.fetch_user.assert_not_awaited()
+    channel.send.assert_not_awaited()
+    cast(AsyncMock, bot.fetch_user).assert_not_awaited()
 
 
 # Qualquer outra pessoa em DM não dispara nada (nem dispatcher, nem resposta).
 def test_dm_de_outro_usuario_nao_processa_nada(monkeypatch):
     bot = make_bot()
-    message = make_message('!guilds', author_id=BOT_ID + 1)
+    message, channel = make_message('!guilds', author_id=BOT_ID + 1)
     dispatch = AsyncMock()
     monkeypatch.setattr(on_message_module, '_dispatch_cmd', dispatch)
 
     asyncio.run(on_message_module.on_message(bot, message))
 
-    message.channel.send.assert_not_awaited()
+    channel.send.assert_not_awaited()
     dispatch.assert_not_awaited()
 
 
@@ -132,21 +138,20 @@ def test_dm_usa_prefixo_fixo_independente_de_command_prefix(monkeypatch):
     monkeypatch.setattr(on_message_module, '_dispatch_cmd', dispatch)
 
     # '!guilds' com COMMAND_PREFIX='>>': processa igual.
-    message_bang = make_message('!guilds')
+    message_bang, channel_bang = make_message('!guilds')
     asyncio.run(on_message_module.on_message(bot, message_bang))
-    message_bang.channel.send.assert_awaited_once()
+    channel_bang.send.assert_awaited_once()
 
     # '>>guilds' em DM: não é reconhecido, nada acontece.
-    message_prefix = make_message('>>guilds')
-    message_prefix.channel = make_dm_channel()
+    message_prefix, channel_prefix = make_message('>>guilds')
     asyncio.run(on_message_module.on_message(bot, message_prefix))
-    message_prefix.channel.send.assert_not_awaited()
+    channel_prefix.send.assert_not_awaited()
 
 
 # Mensagem de DM nunca chega ao dispatcher de servidores (que exige TextChannel).
 def test_dm_nao_chega_ao_dispatcher_de_servidor(monkeypatch):
     bot = make_bot()
-    message = make_message('!track Amon Ra')
+    message, _channel = make_message('!track Amon Ra')
     dispatch = AsyncMock()
     monkeypatch.setattr(on_message_module, '_dispatch_cmd', dispatch)
 
