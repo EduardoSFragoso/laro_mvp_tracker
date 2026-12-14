@@ -7,10 +7,17 @@ e restaurar entradas/logs de um servidor que (re)aparece.
 
 from __future__ import annotations
 
+import logging
+
+import discord
+
 from laro.domain.bot import Bot
 from laro.domain.models import ChannelState, GuildState
 from laro.domain.track_type import TrackType
-from laro.service import entry_service
+from laro.service import channel_service, entry_service
+
+
+log = logging.getLogger(__name__)
 
 
 def aplicar_linha_db(guild_state: GuildState, db_guild) -> None:
@@ -43,3 +50,42 @@ async def restaurar_entradas_e_logs(bot: Bot, guild_state: GuildState, conn) -> 
     """
     for channel_state in guild_state.channel_states.values():
         await entry_service.load_channel_entries(bot, conn, channel_state)
+
+
+async def ensure_guild_state(bot: Bot, guild: discord.Guild) -> None:
+    """Garante que o servidor tenha GuildState e linha no banco — sem apagar NADA.
+
+    Caminho único de entrada/retorno de servidor (on_guild_join e
+    on_guild_available). Princípio: nenhum evento de entrada/retorno apaga
+    dados; só on_guild_remove apaga (evento confiável de saída real).
+
+    - servidor já em bot.guild_states: só log, zero chamadas ao banco;
+    - linha existe na tabela guild (servidor que volta de queda/saída não
+      rastreada): NÃO apaga nada; monta o GuildState a partir da linha,
+      restaura entradas/logs e inicializa os canais (init_channel tolera
+      canal guardado inexistente: retorna cedo, sem exceção);
+    - linha não existe (servidor realmente novo): INSERT com defaults do
+      schema e GuildState novo.
+
+    Falha de banco: nada muda em memória, o erro propaga e a conexão volta
+    ao pool. O estado só entra em bot.guild_states depois de todo o trabalho
+    de banco terminar.
+    """
+    if guild.id in bot.guild_states:
+        log.info(f'Guild {guild.id} already known; nothing to do.')
+        return
+    conn = await bot.pool_acquire()
+    try:
+        db_guild = await conn.fetchrow('SELECT * FROM guild WHERE id=$1', guild.id)
+        guild_state = GuildState(id_guild=guild.id)
+        if db_guild is None:
+            await conn.execute('INSERT INTO guild(id)VALUES($1)', guild.id)
+        else:
+            aplicar_linha_db(guild_state, db_guild)
+        await restaurar_entradas_e_logs(bot, guild_state, conn)
+        # Estado só fica visível depois de todo o trabalho de banco terminar.
+        bot.guild_states[guild.id] = guild_state
+        for channel_state in guild_state.channel_states.values():
+            await channel_service.init_channel(bot, channel_state)
+    finally:
+        await bot.pool_release(conn)

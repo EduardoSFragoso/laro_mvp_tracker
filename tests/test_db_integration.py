@@ -312,33 +312,45 @@ def test_db_join_duas_vezes_nao_duplica(conn, run):
     assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', 555)) == 1
 
 
-# Servidor que volta (saída anterior não rastreada pelo on_guild_remove, ou
-# qualquer resíduo): join novo limpa as linhas antigas e recomeça limpo.
-def test_db_join_novo_limpa_linhas_antigas_e_comeca_com_defaults(conn, run):
+# PR 5 (INVERTIDO do PR #35): join de servidor com linhas antigas no banco
+# PRESERVA tudo e reconstrói o estado a partir das linhas — nada é apagado.
+def test_db_join_novo_preserva_linhas_antigas_e_reconstroi_estado(conn, run):
     bot, guild_states = make_guild_bot(conn)
     guild_id = 555
 
     async def scenario():
-        # Resíduo de uma estadia anterior.
-        await conn.execute('INSERT INTO guild(id,custom,mobile)VALUES($1,FALSE,TRUE)', guild_id)
-        await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
+        # Resíduo de uma estadia anterior: settings + rastreio + log.
+        await conn.execute('INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild(id_mvp,id_guild,track_time,notified)VALUES($1,$2,now(),TRUE)',
+            1,
+            guild_id,
+        )
         await conn.execute(
             'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)',
             1,
             guild_id,
             42,
         )
+        bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
         await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot)
 
     run(scenario())
 
+    # Linhas antigas PRESERVADAS (invertido do "início limpo" do PR #35).
     row = run(conn.fetchrow('SELECT * FROM guild WHERE id=$1', guild_id))
-    assert row['custom'] is True  # default do schema (o FALSE antigo sumiu)
-    assert row['mobile'] is False  # default do schema (o TRUE antigo sumiu)
-    assert row['id_mvp_channel'] is None
-    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 0
-    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild_log WHERE id_guild=$1', guild_id)) == 0
-    assert guild_id in guild_states  # estado criado só depois do commit
+    assert row['custom'] is False  # a configuração antiga continua lá...
+    assert row['mobile'] is True
+    assert row['id_mvp_channel'] == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild_log WHERE id_guild=$1', guild_id)) == 1
+    # ...e o estado foi reconstruído a partir delas, com entradas restauradas.
+    guild_state = guild_states[guild_id]
+    assert guild_state.custom is False and guild_state.mobile is True
+    channel_state = guild_state.channel_states[1]
+    assert [e.entry.id for e in channel_state.entry_states] == [1]
+    assert channel_state.entry_states[0].notified is True  # sem re-ping de janela antiga
+    assert [log.entry.id for log in channel_state.entry_logs] == [1]
 
 
 # Join de servidor JÁ conhecido: zero mudança no banco (evento repetido não
@@ -360,33 +372,34 @@ def test_db_join_conhecido_nao_toca_no_banco(conn, run):
     assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
 
 
-# Falha de banco no meio da transação do join: ROLLBACK real (Postgres) e
-# guild_states intacto — nada fica pela metade.
-def test_db_join_erro_de_banco_faz_rollback_e_mantem_memoria(conn, run):
+# Falha de banco no meio do ensure (restauração de entradas): guild_states
+# intacto, linhas preservadas e conexão devolvida — nada fica pela metade.
+def test_db_join_erro_de_banco_mantem_memoria_intacta(conn, run):
     class ConnQuebra:
-        """Delega ao conn real, mas quebra no INSERT (depois dos DELETEs)."""
+        """Delega ao conn real, mas quebra na restauração de entradas."""
 
         def __init__(self, real):
             self._real = real
 
-        def transaction(self):
-            return self._real.transaction()
+        def __getattr__(self, name):
+            return getattr(self._real, name)
 
-        async def execute(self, *args, **kwargs):
-            if 'INSERT' in args[0]:
+        async def fetch(self, *args, **kwargs):
+            if 'mvp_guild' in args[0]:
                 raise RuntimeError('boom')
-            return await self._real.execute(*args, **kwargs)
+            return await self._real.fetch(*args, **kwargs)
 
-    bot, guild_states = make_guild_bot(conn)
+    bot, _ = make_guild_bot(conn)
     guild_id = 555
 
     async def seed():
-        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G555')), bot)
+        # id_mvp_channel configurado: é o que faz o ensure montar o ChannelState
+        # e chamar a restauração de entradas (onde o conn quebra).
+        await conn.execute('INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id)
         await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
 
     run(seed())
 
-    # Remove o estado para forçar o caminho de "join novo" com o conn que quebra.
     bot2, guild_states2 = make_guild_bot(conn)
     pool_quebra = FakePool(ConnQuebra(conn))
     bot2 = cast(
@@ -394,7 +407,7 @@ def test_db_join_erro_de_banco_faz_rollback_e_mantem_memoria(conn, run):
         SimpleNamespace(
             guilds=[],
             guild_states=guild_states2,
-            mvp_list=[],
+            mvp_list=[make_mvp(1)],
             pool_acquire=pool_quebra.acquire,
             pool_release=pool_quebra.release,
         ),
@@ -407,7 +420,7 @@ def test_db_join_erro_de_banco_faz_rollback_e_mantem_memoria(conn, run):
         run(falha())
 
     assert guild_id not in guild_states2  # memória intacta
-    # ROLLBACK provado: as linhas antigas do servidor continuam no banco.
+    # As linhas antigas do servidor continuam no banco (nada foi apagado).
     assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
     assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
 
