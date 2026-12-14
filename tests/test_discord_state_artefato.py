@@ -20,7 +20,7 @@ o servidor como ausente — este teste falha e força a revisão da proteção.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import discord
@@ -70,7 +70,7 @@ def make_state() -> tuple[discord_state.ConnectionState, list[str]]:
 def test_guild_delete_indisponivel_nao_remove_servidor_do_estado():
     conn_state, eventos = make_state()
     data = {**GUILD_DATA, 'unavailable': False}
-    guild = discord.Guild(state=conn_state, data=data)
+    guild = discord.Guild(state=conn_state, data=cast(Any, data))
     conn_state._guilds[guild.id] = guild
 
     # Payload GUILD_DELETE de queda momentânea de gateway.
@@ -85,14 +85,14 @@ def test_guild_delete_indisponivel_nao_remove_servidor_do_estado():
 def test_guild_create_de_volta_de_indisponivel_nao_e_guild_join():
     conn_state, eventos = make_state()
     data = {**GUILD_DATA, 'unavailable': False}
-    guild = discord.Guild(state=conn_state, data=data)
+    guild = discord.Guild(state=conn_state, data=cast(Any, data))
     conn_state._guilds[guild.id] = guild
 
     # Simula a queda (GUILD_DELETE unavailable=true)…
     conn_state.parse_guild_delete({'id': '123', 'unavailable': True})
     assert eventos == ['guild_unavailable']
     # …e o retorno (GUILD_CREATE com unavailable=false no payload).
-    conn_state.parse_guild_create({**GUILD_DATA, 'unavailable': False})
+    conn_state.parse_guild_create(cast(Any, {**GUILD_DATA, 'unavailable': False}))
 
     assert eventos == ['guild_unavailable', 'guild_available'], f'eventos despachados: {eventos}'
     assert 123 in conn_state._guilds
@@ -104,7 +104,7 @@ def test_guild_create_de_volta_de_indisponivel_nao_e_guild_join():
 def test_guild_delete_sem_unavailable_e_saida_real():
     conn_state, eventos = make_state()
     data = {**GUILD_DATA, 'unavailable': False}
-    guild = discord.Guild(state=conn_state, data=data)
+    guild = discord.Guild(state=conn_state, data=cast(Any, data))
     conn_state._guilds[guild.id] = guild
 
     conn_state.parse_guild_delete({'id': '123'})

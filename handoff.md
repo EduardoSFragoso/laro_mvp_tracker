@@ -55,12 +55,16 @@ TEST_DATABASE_URL='postgresql://postgres:laro_test@127.0.0.1:55432/laro_test' \
 docker stop laro-test-db-pytest   # container --rm: remove sozinho
 ```
 
-### Testes que documentam riscos (o PR 4 os troca de propósito)
+### Testes que documentavam riscos (resolvidos no PR 4, 2026-12-14)
 
-Estes testes fixam o comportamento ATUAL de risco e **devem falhar** quando o PR 4 corrigir — atualize-os na mesma PR da correção:
+Os dois testes que fixavam o comportamento de risco do `load_database` foram renomeados e invertidos para travar a proteção nova (servidor ausente é PRESERVADO e o aviso é emitido): `test_load_database_preserva_servidor_ausente_e_emite_aviso` (Parte A) e `test_db_load_database_preserva_servidor_ausente_com_queda_do_discord` (Parte B, simula queda com `bot.guilds` vazio). A premissa do discord.py está travada em `tests/test_discord_state_artefato.py` (usa o `ConnectionState` REAL da biblioteca instalada).
 
-- `test_load_database_apaga_servidor_ausente_comportamento_atual` (tests/test_on_ready_load_database.py) — servidor no banco e ausente de `bot.guilds` é apagado (risco de indisponibilidade do Discord na reconexão).
-- `test_db_load_database_apaga_servidor_ausente_comportamento_atual` (tests/test_db_integration.py) — o mesmo, contra Postgres real.
+## Servidores órfãos (política desde o PR 4)
+
+- **Não há mais limpeza automática** de servidores ausentes de `bot.guilds` no `load_database`. Motivo: GUILD_DELETE com `unavailable=true` não dispara `guild_remove` (discord.py 2.7.1, `discord/state.py` L1351-1356: `dispatch('guild_unavailable')` e `return`), e o retorno de indisponibilidade dispara `guild_available`, não `guild_join` (L1331-1334) — ou seja, o servidor some de `bot.guilds` durante uma queda momentânea e volta depois; apagar no on_ready destruiria rastreios de servidores ativos. A saída real do bot segue coberta pelo `on_guild_remove` (GUILD_DELETE sem `unavailable`).
+- Como o Discord não lista `bot.guilds` via SQL, órfãos aparecem assim: na inicialização, o log emite `N servidor(es) no banco sem correspondência em bot.guilds ...; linhas PRESERVADAS: <ids>` (procure `WARNING` no log do container: `docker compose logs bot | grep PRESERVADAS`). Para ver o tamanho de cada órfão no banco: `docker compose exec db psql -U laro -c "SELECT id, (SELECT count(*) FROM mvp_guild WHERE id_guild=guild.id) AS rastreios, (SELECT count(*) FROM mvp_guild_log WHERE id_guild=guild.id) AS logs FROM guild ORDER BY id;"` (comando de leitura; compare os IDs com os servidores que o bot realmente tem).
+- **Qualquer DELETE manual de órfão exige backup antes (`~/backup_laro.sh` na VM) e confirmação do dono.** Nunca rodar com o bot em indisponibilidade.
+- `on_guild_join` de servidor novo faz início limpo: apaga resíduos de estadias anteriores das 3 tabelas e insere a linha nova numa única transação; servidor já em `guild_states` não toca no banco.
 
 ## Deploy na VM (via MobaXterm; agente sugere, aqui executa)
 
@@ -138,6 +142,6 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 - Backup: automatizado desde 2026-11-23 (detalhes na tabela de resiliência e em `docs/auditoria-infra.md` seção 2). Rodada diária validada em 2026-12-14 (dumps locais diários e check `backup-laro` verde). Revogar/renovar a URL do PAR antes de expirar (2028). Se desligar ou trocar o fluxo, lembrar de limpar os segredos `~/.laro_par_url` / `~/.laro_backup_hc_url` na VM.
 - O backup no OCI é um **objeto único sobrescrito** (`laro-latest.sql.gz`), sem retenção por data: um backup corrompido ou vazio sobrescreve o anterior. Há cópia local datada de 7 dias na VM, mas o bucket não guarda histórico.
 - `sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios: só são seguros no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca rodar à mão em produção** — apagariam rastreios/settings.
-- `load_database` (`event/on_ready.py`) apaga do banco os servidores ausentes de `bot.guilds`: se o Discord marcar um servidor como indisponível durante uma reconexão, o bot pode perder os rastreios/settings dele.
+- ~~`load_database` apaga do banco os servidores ausentes de `bot.guilds`~~ **Resolvido no PR 4 (2026-12-14)**: não há mais limpeza automática (seção "Servidores órfãos" acima); órfãos são preservados e sinalizados no log.
 - ~~O Dependabot só altera `src/requirements.txt` e não atualiza o lock da imagem~~ **Resolvido em 2026-12-14**: há um único arquivo de runtime (`src/requirements.txt`, closure completo) — o que o Dependabot altera é o que a imagem instala (seção "Dependências" acima).
 - Sem rotação de logs do Docker nem limite de memória nos serviços do compose (consumo atual folgado na VM); revisitar se o disco/memória da VM apertarem.
