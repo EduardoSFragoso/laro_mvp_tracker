@@ -196,6 +196,6 @@ pytest
 python scripts/validate_sql.py  # validates SQL syntax and seed counts
 ```
 
-## Fly.io deploy
+## Deploy
 
-The project keeps the original `fly.toml` and `Dockerfile`. The current root `docker-compose.yml` brings up Postgres + the bot, configured by the root `.env` (template: `.env.example`).
+The root `docker-compose.yml` brings up Postgres + the bot, configured by the root `.env` (template: `.env.example`). For hosting on a VM (Oracle Cloud Always Free), see [docs/hosting-oracle.md](docs/hosting-oracle.md).
