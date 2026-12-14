@@ -108,7 +108,7 @@ Boas práticas:
 | VM em uso indevido | alarme Oracle `laro-cpu-alta` (CpuUtilization > 80% por 10 min, OCI Notifications → e-mail, repeat 15 min) | criptominerado na E2.1.Micro |
 | Perda do volume do banco | backup diário 04:00 UTC no OCI `laro-db-backups` (detalhes na seção 2); check `backup-laro` no healthchecks.io fica vermelho se não rodar | volume avariado sem cópia fora da VM |
 
-- **Dependências:** `pip-audit -r src/requirements.lock --strict` roda no job `audit` da CI; Dependabot (pip, actions, docker) abre PRs semanais.
+- **Dependências:** `pip-audit -r src/requirements.txt --strict` roda no job `audit` da CI; Dependabot (pip, actions, docker) abre PRs semanais.
 - **Análise de código:** CodeQL está ativo (checks `Analyze` para Python/Actions e `CodeQL` observados na CI do PR #24 em 2026-11-25); a configuração é gerenciada pelo GitHub, sem workflow CodeQL versionado. Trate alerts encontrados como itens a triar.
 - **Reports de vulnerabilidade:** private vulnerability reporting está ativo (confirmado pelo mantenedor em 2026-11-25); `SECURITY.md` descreve o canal privado.
 - **Imagem base:** `python:3.15.2-alpine` — atualizações via Dependabot (ecosystem docker).

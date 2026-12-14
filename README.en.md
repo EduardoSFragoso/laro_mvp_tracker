@@ -191,7 +191,7 @@ Vigia do Tempo | Time Holder | Torre Distorcida (3) | 120~130 min
 ## Tests and validation
 
 ```bash
-pip install -r src/requirements.lock -r requirements-dev.txt pytest
+pip install -r src/requirements.txt -r requirements-dev.txt pytest
 pytest
 python scripts/validate_sql.py  # validates SQL syntax and seed counts
 ```
