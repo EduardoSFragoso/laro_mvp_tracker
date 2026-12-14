@@ -34,6 +34,7 @@ from laro.event.on_ready import load_database
 from laro.service import channel_service
 from laro.service.tracking_service import update_track_time
 
+
 TEST_DATABASE_URL = os.environ.get('TEST_DATABASE_URL')
 SQL_FILE = Path(__file__).parent.parent / 'sql' / 'laro.sql'
 
@@ -60,7 +61,7 @@ def validate_test_database_url(url: str) -> None:
 
 pytestmark = pytest.mark.skipif(
     TEST_DATABASE_URL is None,
-    reason='TEST_DATABASE_URL não definida — testes de integração pulados (ver handoff.md para subir um Postgres descartável)',
+    reason='TEST_DATABASE_URL não definida — integração pulada (ver handoff.md p/ subir Postgres descartável)',
 )
 
 
@@ -166,11 +167,15 @@ def test_db_upsert_reseta_notified_e_grava_ping_user(conn, run):
 
     async def scenario():
         await update_track_time(bot, guild_state, channel_state, entry, 0, None, 42, 42)  # solo
-        row = await conn.fetchrow('SELECT notified, id_ping_user FROM mvp_guild WHERE id_guild=$1 AND id_mvp=$2', 777, 1)
+        row = await conn.fetchrow(
+            'SELECT notified, id_ping_user FROM mvp_guild WHERE id_guild=$1 AND id_mvp=$2', 777, 1
+        )
         await conn.execute('UPDATE mvp_guild SET notified=TRUE WHERE id_guild=$1 AND id_mvp=$2', 777, 1)
         # Re-rastrear (sem solo) reseta notified e limpa o ping pessoal.
         await update_track_time(bot, guild_state, channel_state, entry, 0, None, 42, None)
-        row_depois = await conn.fetchrow('SELECT notified, id_ping_user FROM mvp_guild WHERE id_guild=$1 AND id_mvp=$2', 777, 1)
+        row_depois = await conn.fetchrow(
+            'SELECT notified, id_ping_user FROM mvp_guild WHERE id_guild=$1 AND id_mvp=$2', 777, 1
+        )
         return row, row_depois
 
     row_antes, row_depois = run(scenario())
@@ -214,7 +219,9 @@ def test_db_remove_apaga_as_tres_tabelas_e_deixa_o_resto(conn, run):
     async def seed(guild_id: int):
         await on_guild_join(SimpleNamespace(id=guild_id, name=f'G{guild_id}'), bot)
         await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
-        await conn.execute('INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)', 1, guild_id, 42)
+        await conn.execute(
+            'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)', 1, guild_id, 42
+        )
 
     async def scenario():
         await seed(888)

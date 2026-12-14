@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import AsyncMock
 
 import discord
 
-from laro.domain.bot import Bot
 from laro.event import on_message as on_message_module
+
 
 OWNER_ID = 7
 BOT_ID = 999
