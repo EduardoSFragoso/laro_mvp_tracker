@@ -26,11 +26,26 @@ class FakeTx:
         return False
 
 
-def make_conn(execute_side_effect=None) -> SimpleNamespace:
+def make_conn(execute_side_effect=None, db_guild_row: dict | None = None) -> SimpleNamespace:
     conn = SimpleNamespace()
     conn.transaction = MagicMock(return_value=FakeTx(conn))
     conn.execute = AsyncMock(side_effect=execute_side_effect)
+    # Caminho do ensure_guild_state: linha da tabela guild (None = servidor
+    # realmente novo) e queries de entradas/logs (restauração).
+    conn.fetchrow = AsyncMock(return_value=db_guild_row)
+    conn.fetch = AsyncMock(return_value=[])
     return conn
+
+
+def guild_row(id_guild: int) -> dict:
+    return {
+        'id': id_guild,
+        'custom': False,
+        'mobile': True,
+        'timezone': 'America/Sao_Paulo',
+        'id_mvp_channel': None,
+        'id_notification_role': 55,
+    }
 
 
 def make_bot(conn, guild_state_ids: list[int] | None = None) -> tuple[Bot, dict, AsyncMock]:
@@ -65,25 +80,38 @@ def test_on_guild_join_servidor_conhecido_nao_toca_no_banco():
     assert conn.transaction.call_count == 0
 
 
-def test_on_guild_join_novo_limpa_linhas_antigas_e_insere_numa_transacao():
-    conn = make_conn()
+# PR 5: NENHUM evento de entrada apaga dados. Servidor com linhas antigas no
+# banco (queda não coberta ou saída não rastreada): linhas PRESERVADAS e
+# estado reconstruído a partir delas (invertido do "início limpo" do PR #35).
+def test_on_guild_join_novo_preserva_linhas_antigas_e_reconstroi_estado():
+    conn = make_conn(db_guild_row=guild_row(1))
     bot, guild_states, _pool_release = make_bot(conn)
 
     asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
-    calls = conn.execute.await_args_list
-    assert len(calls) == 4  # 3 DELETEs + 1 INSERT, todos na mesma transação
-    sqls = [c.args[0] for c in calls]
-    assert sqls == [
-        'DELETE FROM mvp_guild WHERE id_guild=$1',
-        'DELETE FROM mvp_guild_log WHERE id_guild=$1',
-        'DELETE FROM guild WHERE id=$1',
-        'INSERT INTO guild(id)VALUES($1)',
-    ]
-    assert {c.args[1] for c in calls} == {1}
-    assert conn.transaction.call_count == 1
-    # Estado em memória criado só depois da transação.
-    assert 1 in guild_states
+    # Nenhum DELETE: só leitura (e INSERT se não houvesse linha — aqui há).
+    sqls = [c.args[0] for c in conn.execute.await_args_list]
+    assert sqls == []
+    assert conn.fetchrow.await_args.args[0] == 'SELECT * FROM guild WHERE id=$1'
+    # Estado reconstruído com as configurações do banco.
+    assert guild_states[1].custom is False
+    assert guild_states[1].mobile is True
+    assert guild_states[1].timezone == 'America/Sao_Paulo'
+    assert guild_states[1].id_notification_role == 55
+
+
+def test_on_guild_join_novo_insere_linha_com_defaults():
+    conn = make_conn(db_guild_row=None)  # servidor realmente novo
+    bot, guild_states, _pool_release = make_bot(conn)
+
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+
+    sqls = [c.args[0] for c in conn.execute.await_args_list]
+    assert sqls == ['INSERT INTO guild(id)VALUES($1)']
+    assert conn.execute.await_args_list[0].args[1] == 1
+    # Estado novo, com os defaults do schema.
+    assert guild_states[1].custom is True
+    assert guild_states[1].id_mvp_channel is None
 
 
 def test_on_guild_join_repetido_nao_levanta_erro_nem_toca_no_banco():
@@ -91,11 +119,11 @@ def test_on_guild_join_repetido_nao_levanta_erro_nem_toca_no_banco():
     bot, guild_states, _pool_release = make_bot(conn)
 
     asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
-    primeira = conn.execute.await_count
+    total = conn.execute.await_count + conn.fetchrow.await_count
 
     asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
-    assert conn.execute.await_count == primeira  # nada novo no banco
+    assert conn.execute.await_count + conn.fetchrow.await_count == total  # nada novo
     assert 1 in guild_states
 
 
@@ -106,7 +134,7 @@ def test_on_guild_join_erro_de_banco_mantem_memoria_intacta():
     with pytest.raises(Exception, match='boom'):
         asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
-    assert 1 not in guild_states  # estado criado só depois do commit
+    assert 1 not in guild_states  # estado só entra depois de todo o trabalho de banco
     pool_release.assert_awaited_once_with(conn)  # conexão devolvida mesmo com erro
 
 
