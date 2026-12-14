@@ -7,9 +7,8 @@ import discord
 
 from laro.domain.bot import Bot
 from laro.domain.exceptions import BotConfigurationError
-from laro.domain.models import ChannelState, GuildState, Mvp
-from laro.domain.track_type import TrackType
-from laro.service import channel_service, entry_service
+from laro.domain.models import GuildState, Mvp
+from laro.service import channel_service, entry_service, guild_service
 
 
 log = logging.getLogger(__name__)
@@ -80,17 +79,7 @@ async def load_database(bot: Bot, conn) -> None:
         if db_guild is None:
             await conn.execute('INSERT INTO guild(id)VALUES($1)', guild.id)
         else:
-            guild_state.custom = db_guild['custom']
-            guild_state.mobile = db_guild['mobile']
-            guild_state.timezone = db_guild['timezone']
-            guild_state.id_mvp_channel = db_guild['id_mvp_channel']
-            guild_state.id_notification_role = db_guild['id_notification_role']
-            if guild_state.id_mvp_channel is not None:
-                guild_state.channel_states[guild_state.id_mvp_channel] = ChannelState(
-                    id_channel=guild_state.id_mvp_channel,
-                    id_guild=guild.id,
-                    type=TrackType.MVP,
-                )
+            guild_service.aplicar_linha_db(guild_state, db_guild)
 
     log.info('Load MVPs.')
     bot.mvp_list = [Mvp(**dict(db_mvp)) for db_mvp in await conn.fetch('SELECT * FROM mvp')]

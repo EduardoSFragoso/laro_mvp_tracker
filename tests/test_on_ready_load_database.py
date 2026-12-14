@@ -151,7 +151,7 @@ def test_servidor_que_volta_depois_do_load_continua_sem_estado():
     asyncio.run(load_database(bot, conn))
 
     # O servidor 2 "volta": aparece em bot.guilds depois da carga.
-    bot.guilds.append(SimpleNamespace(id=2, name='G2'))
+    bot.guilds = [*bot.guilds, SimpleNamespace(id=2, name='G2')]  # type: ignore[attr-defined]
 
     assert 2 in [g.id for g in bot.guilds]
     assert bot.guild_states.get(2) is None  # segue sem estado até a próxima carga

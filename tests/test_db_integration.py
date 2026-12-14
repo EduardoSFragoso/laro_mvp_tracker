@@ -277,7 +277,7 @@ def test_db_servidor_ausente_volta_somente_na_proxima_carga(conn, run):
     async def carga(guild_ids):
         bot, _ = make_guild_bot(conn, guild_ids=guild_ids)
         for g in bot.guilds:  # type: ignore[attr-defined]
-            g.text_channels = []  # init_channel sai cedo (canal não encontrado)
+            object.__setattr__(g, 'text_channels', [])  # init_channel sai cedo (canal não encontrado)
         bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
         await load_database(bot, conn)
         return bot
