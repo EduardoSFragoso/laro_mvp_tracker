@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from laro.domain.bot import Bot
@@ -32,19 +33,18 @@ def make_conn(execute_side_effect=None) -> SimpleNamespace:
     return conn
 
 
-def make_bot(conn, guild_state_ids: list[int] | None = None) -> tuple[Bot, AsyncMock]:
-    guild_states = {gid: SimpleNamespace(id=gid) for gid in (guild_state_ids or [])}
-    return (
-        cast(
-            Bot,
-            SimpleNamespace(
-                guild_states=guild_states,
-                pool_acquire=AsyncMock(return_value=conn),
-                pool_release=AsyncMock(),
-            ),
+def make_bot(conn, guild_state_ids: list[int] | None = None) -> tuple[Bot, dict, AsyncMock]:
+    guild_states: dict = {gid: SimpleNamespace(id=gid) for gid in (guild_state_ids or [])}
+    pool_release = AsyncMock()
+    bot = cast(
+        Bot,
+        SimpleNamespace(
+            guild_states=guild_states,
+            pool_acquire=AsyncMock(return_value=conn),
+            pool_release=pool_release,
         ),
-        guild_states,
     )
+    return bot, guild_states, pool_release
 
 
 def make_guild(id_guild: int) -> SimpleNamespace:
@@ -54,10 +54,10 @@ def make_guild(id_guild: int) -> SimpleNamespace:
 # Join: INSERT ... ON CONFLICT DO NOTHING e guild_state criado; join repetido não levanta erro.
 def test_on_guild_join_insere_com_conflict_do_nothing_e_cria_estado():
     conn = make_conn()
-    bot, guild_states = make_bot(conn)
+    bot, guild_states, _pool_release = make_bot(conn)
 
-    asyncio.run(on_guild_join(make_guild(1), bot))
-    asyncio.run(on_guild_join(make_guild(1), bot))
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
+    asyncio.run(on_guild_join(cast(discord.Guild, make_guild(1)), bot))
 
     calls = conn.execute.await_args_list
     assert len(calls) == 2
@@ -71,9 +71,9 @@ def test_on_guild_join_insere_com_conflict_do_nothing_e_cria_estado():
 # Remove: apaga mvp_guild, mvp_guild_log e guild numa transação e faz pop do guild_state.
 def test_on_guild_remove_apaga_tres_tabelas_e_faz_pop():
     conn = make_conn()
-    bot, guild_states = make_bot(conn, guild_state_ids=[7])
+    bot, guild_states, _pool_release = make_bot(conn, guild_state_ids=[7])
 
-    asyncio.run(on_guild_remove(make_guild(7), bot))
+    asyncio.run(on_guild_remove(cast(discord.Guild, make_guild(7)), bot))
 
     sqls = [call.args[0] for call in conn.execute.await_args_list]
     assert 'DELETE FROM mvp_guild WHERE id_guild=$1' in sqls
@@ -89,9 +89,9 @@ def test_on_guild_remove_apaga_tres_tabelas_e_faz_pop():
 # Remove de um servidor sem estado em memória: sem KeyError, banco ainda é limpo.
 def test_on_guild_remove_sem_estado_nao_levanta_keyerror():
     conn = make_conn()
-    bot, guild_states = make_bot(conn, guild_state_ids=[])
+    bot, guild_states, _pool_release = make_bot(conn, guild_state_ids=[])
 
-    asyncio.run(on_guild_remove(make_guild(9), bot))
+    asyncio.run(on_guild_remove(cast(discord.Guild, make_guild(9)), bot))
 
     assert len(conn.execute.await_args_list) == 3
     assert 9 not in guild_states
@@ -100,10 +100,10 @@ def test_on_guild_remove_sem_estado_nao_levanta_keyerror():
 # Se o banco falhar, o estado em memória NÃO é removido (o pop vem depois do commit).
 def test_on_guild_remove_erro_de_banco_mantem_estado_em_memoria():
     conn = make_conn(execute_side_effect=Exception('boom'))
-    bot, guild_states = make_bot(conn, guild_state_ids=[7])
+    bot, guild_states, pool_release = make_bot(conn, guild_state_ids=[7])
 
     with pytest.raises(Exception, match='boom'):
-        asyncio.run(on_guild_remove(make_guild(7), bot))
+        asyncio.run(on_guild_remove(cast(discord.Guild, make_guild(7)), bot))
 
     assert 7 in guild_states
-    bot.pool_release.assert_awaited_once_with(conn)
+    pool_release.assert_awaited_once_with(conn)

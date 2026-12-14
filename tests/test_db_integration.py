@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlparse
 
 import asyncpg
+import discord
 import pytest
 
 from laro.domain.bot import Bot
@@ -74,6 +75,7 @@ def loop():
 
 @pytest.fixture()
 def conn(loop):
+    assert TEST_DATABASE_URL is not None  # skipif do módulo garante
     validate_test_database_url(TEST_DATABASE_URL)
     connection = loop.run_until_complete(asyncpg.connect(TEST_DATABASE_URL))
     loop.run_until_complete(connection.execute(SQL_FILE.read_text(encoding='utf-8')))
@@ -217,7 +219,7 @@ def test_db_remove_apaga_as_tres_tabelas_e_deixa_o_resto(conn, run):
     bot, _ = make_guild_bot(conn)
 
     async def seed(guild_id: int):
-        await on_guild_join(SimpleNamespace(id=guild_id, name=f'G{guild_id}'), bot)
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id, name=f'G{guild_id}')), bot)
         await conn.execute('INSERT INTO mvp_guild(id_mvp,id_guild,track_time)VALUES($1,$2,now())', 1, guild_id)
         await conn.execute(
             'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)', 1, guild_id, 42
@@ -227,7 +229,7 @@ def test_db_remove_apaga_as_tres_tabelas_e_deixa_o_resto(conn, run):
         await seed(888)
         await seed(999)
         # Remove só o 888; mvp (catálogo global) e o servidor 999 ficam.
-        await on_guild_remove(SimpleNamespace(id=888, name='G888'), bot)
+        await on_guild_remove(cast(discord.Guild, SimpleNamespace(id=888, name='G888')), bot)
 
     run(scenario())
 
@@ -246,8 +248,8 @@ def test_db_join_duas_vezes_nao_duplica(conn, run):
     guild = SimpleNamespace(id=555, name='G555')
 
     async def scenario():
-        await on_guild_join(guild, bot)
-        await on_guild_join(guild, bot)
+        await on_guild_join(cast(discord.Guild, guild), bot)
+        await on_guild_join(cast(discord.Guild, guild), bot)
 
     run(scenario())
 
