@@ -96,3 +96,19 @@ jobs:
           pip install -r requirements-dev.txt
           pip-audit -r src/requirements.txt --strict
           pip-audit -r requirements-dev.txt --strict
+
+  docker:
+    # Informativo (não exigido pelo ruleset): prova que a imagem builda
+    # e que os módulos do runtime importam dentro do contêiner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build da imagem
+        run: docker build -t laro-bot:ci .
+      - name: Smoke de imports no contêiner
+        run: |
+          docker run --rm -e HEALTH_PORT=0 laro-bot:ci \
+            python -c "import discord, asyncpg, aiohttp, pytz, dotenv"
