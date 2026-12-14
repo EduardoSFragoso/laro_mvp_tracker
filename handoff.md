@@ -41,6 +41,27 @@ pip install -r src/requirements.lock -r requirements-dev.txt pytest ruff pyright
 .venv/Scripts/python.exe -m pyright          # 0 errors (basic)
 ```
 
+### Testes de integração (Postgres real; test_db_integration.py)
+
+Sem `TEST_DATABASE_URL` esses testes são **pulados** (suite continua verde). Com a variável, eles carregam o `sql/laro.sql` real — por isso a trava de segurança recusa (falta, não pula) banco sem sufixo `_test`, host fora de `localhost`/`127.0.0.1`/`postgres` (serviço da CI) ou URL igual a `DATABASE_URL`. Na CI, o job `checks` sobe um service `postgres:16` efêmero (`POSTGRES_DB=laro_test`) e exporta `TEST_DATABASE_URL` — rede de segurança exigida pelo AGENTS.md antes de refatorar (PR 4).
+
+Postgres **descartável** local (Windows/Git Bash) — NUNCA usar o `laro-db` nem o volume `laro_pgdata` (a porta 5433 pode cair na armadilha WinNAT; usar outra alta):
+
+```bash
+docker run -d --rm --name laro-test-db-pytest -e POSTGRES_DB=laro_test \
+  -e POSTGRES_PASSWORD=laro_test -p 127.0.0.1:55432:5432 postgres:16
+TEST_DATABASE_URL='postgresql://postgres:laro_test@127.0.0.1:55432/laro_test' \
+  .venv/Scripts/python.exe -m pytest -q
+docker stop laro-test-db-pytest   # container --rm: remove sozinho
+```
+
+### Testes que documentam riscos (o PR 4 os troca de propósito)
+
+Estes testes fixam o comportamento ATUAL de risco e **devem falhar** quando o PR 4 corrigir — atualize-os na mesma PR da correção:
+
+- `test_load_database_apaga_servidor_ausente_comportamento_atual` (tests/test_on_ready_load_database.py) — servidor no banco e ausente de `bot.guilds` é apagado (risco de indisponibilidade do Discord na reconexão).
+- `test_db_load_database_apaga_servidor_ausente_comportamento_atual` (tests/test_db_integration.py) — o mesmo, contra Postgres real.
+
 ## Deploy na VM (via MobaXterm; agente sugere, aqui executa)
 
 ```bash
