@@ -19,7 +19,7 @@ import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from urllib.parse import urlparse
 
@@ -30,6 +30,7 @@ import pytest
 from laro.domain.bot import Bot
 from laro.domain.models import ChannelState, GuildState, Mvp
 from laro.domain.track_type import TrackType
+from laro.event.on_guild_available import on_guild_available
 from laro.event.on_guild_join import on_guild_join
 from laro.event.on_guild_remove import on_guild_remove
 from laro.event.on_ready import load_database
@@ -445,3 +446,191 @@ def test_trava_recusa_url_igual_a_database_url(monkeypatch):
     monkeypatch.setenv('DATABASE_URL', url)
     with pytest.raises(pytest.fail.Exception):
         validate_test_database_url(url)
+
+
+# ---------------------------------------------------------------------------
+# PR 5: on_guild_available e cadeia real de queda/retorno do Discord.
+# ---------------------------------------------------------------------------
+
+
+def conn_gravando_sql(real):
+    """Proxy do conn real que grava todo SQL executado (para provar ausência/presença de DELETE)."""
+
+    class ConnGravando:
+        def __init__(self, real, gravados: list[str]):
+            self._real = real
+            self._gravados = gravados
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        async def execute(self, *args, **kwargs):
+            self._gravados.append(args[0])
+            return await self._real.execute(*args, **kwargs)
+
+        async def fetch(self, *args, **kwargs):
+            self._gravados.append(args[0])
+            return await self._real.fetch(*args, **kwargs)
+
+        async def fetchrow(self, *args, **kwargs):
+            self._gravados.append(args[0])
+            return await self._real.fetchrow(*args, **kwargs)
+
+        def transaction(self):
+            return self._real.transaction()
+
+    return ConnGravando
+
+
+def test_db_available_reconstroi_estado_sem_apagar_nada(conn, run):
+    guild_id = 777
+
+    async def seed():
+        await conn.execute('INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild(id_mvp,id_guild,track_time,notified)VALUES($1,$2,now(),TRUE)',
+            1,
+            guild_id,
+        )
+        await conn.execute(
+            'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,now(),$3)',
+            1,
+            guild_id,
+            42,
+        )
+
+    async def scenario():
+        await seed()
+        bot, guild_states = make_guild_bot(conn, guild_ids=[guild_id])
+        for g in bot.guilds:  # type: ignore[attr-defined]
+            object.__setattr__(g, 'text_channels', [])  # init_channel sai cedo (canal não encontrado)
+        bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
+        await on_guild_available(cast(discord.Guild, SimpleNamespace(id=guild_id, name=f'G{guild_id}')), bot)
+        return bot, guild_states
+
+    bot, guild_states = run(scenario())
+
+    # Linhas antigas preservadas e estado reconstruído a partir delas.
+    assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild WHERE id_guild=$1', guild_id)) == 1
+    assert run(conn.fetchval('SELECT count(*) FROM mvp_guild_log WHERE id_guild=$1', guild_id)) == 1
+    guild_state = guild_states[guild_id]
+    assert guild_state.custom is False and guild_state.mobile is True
+    channel_state = guild_state.channel_states[1]
+    assert [e.entry.id for e in channel_state.entry_states] == [1]
+    assert channel_state.entry_states[0].notified is True  # sem re-ping de janela antiga
+    assert [log.entry.id for log in channel_state.entry_logs] == [1]
+
+
+# Cadeia REAL do discord.py: queda (GUILD_DELETE unavailable=true) → retorno
+# (GUILD_CREATE unavailable=false) → handler on_guild_available registrado
+# recupera o GuildState do banco SEM NENHUM DELETE.
+def test_db_cadeia_real_discord_queda_e_retorno(conn, run):
+    from unittest.mock import MagicMock
+
+    from discord import state as discord_state
+
+    from laro.event.on_guild_available import on_guild_available as evt_available
+
+    guild_id = 123
+    eventos: list[str] = []
+
+    def dispatch(event: str, *args) -> None:
+        eventos.append(event)
+
+    conn_state = discord_state.ConnectionState(
+        dispatch=dispatch,
+        handlers={},
+        hooks={},
+        http=MagicMock(),
+        intents=discord.Intents(guilds=True),
+    )
+    data = {
+        'id': guild_id,
+        'name': 'Servidor de Teste',
+        'unavailable': False,
+        'features': [],
+        'members': [],
+        'channels': [],
+        'threads': [],
+        'presences': [],
+        'voice_states': [],
+        'emojis': [],
+        'stickers': [],
+        'roles': [],
+        'large': False,
+    }
+    guild = discord.Guild(state=conn_state, data=cast(Any, data))
+    conn_state._guilds[guild.id] = guild
+
+    async def scenario():
+        await conn.execute('INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id)
+        await conn.execute(
+            'INSERT INTO mvp_guild(id_mvp,id_guild,track_time,notified)VALUES($1,$2,now(),TRUE)',
+            1,
+            guild_id,
+        )
+        # Queda: só guild_unavailable, servidor CONTINUA no estado do bot.
+        conn_state.parse_guild_delete({'id': str(guild_id), 'unavailable': True})
+        # Retorno: guild_available (nunca guild_join).
+        conn_state.parse_guild_create(cast(Any, {**data, 'unavailable': False}))
+
+    run(scenario())
+
+    assert eventos == ['guild_unavailable', 'guild_available'], f'eventos: {eventos}'
+    assert guild_id in conn_state._guilds
+
+    # O handler registrado no app entra em ação com o guild REAL da biblioteca.
+    async def recupera():
+        sqls: list[str] = []
+        conn_gravando = conn_gravando_sql(conn)(conn, sqls)
+        bot, guild_states = make_guild_bot(conn_gravando, guild_ids=[])
+        bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
+        await evt_available(cast(discord.Guild, guild), bot)
+        return guild_states, sqls
+
+    guild_states, sqls = run(recupera())
+
+    assert guild_id in guild_states  # GuildState recuperado
+    assert not any('DELETE' in sql for sql in sqls), f'DELETE executado: {sqls}'
+
+
+# REGRESSÃO (contrato do PR 5): NENHUM caminho de entrada/retorno (load_database,
+# on_guild_join, on_guild_available) executa DELETE. Só on_guild_remove apaga.
+def test_db_nenhum_caminho_de_entrada_executa_delete(conn, run):
+    guild_id = 666
+
+    async def scenario():
+        sqls: list[str] = []
+        conn_gravando = conn_gravando_sql(conn)(conn, sqls)
+        bot, guild_states = make_guild_bot(conn_gravando, guild_ids=[guild_id])
+        for g in bot.guilds:  # type: ignore[attr-defined]
+            object.__setattr__(g, 'text_channels', [])  # init_channel sai cedo
+        bot.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
+        await conn_gravando.execute(
+            'INSERT INTO guild(id,custom,mobile,id_mvp_channel)VALUES($1,FALSE,TRUE,1)', guild_id
+        )
+        await conn_gravando.execute(
+            'INSERT INTO mvp_guild(id_mvp,id_guild,track_time,notified)VALUES($1,$2,now(),TRUE)',
+            1,
+            guild_id,
+        )
+        # Novo bot "pós-queda": servidor presente no banco, ausente em memória.
+        bot2, _ = make_guild_bot(conn_gravando, guild_ids=[guild_id])
+        for g in bot2.guilds:  # type: ignore[attr-defined]
+            object.__setattr__(g, 'text_channels', [])
+        bot2.mvp_list.append(make_mvp(1))  # type: ignore[attr-defined]
+        sqls.clear()
+        await load_database(bot2, conn_gravando)
+        await on_guild_join(cast(discord.Guild, SimpleNamespace(id=guild_id + 1, name='G667')), bot2)
+        await on_guild_available(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G666')), bot2)
+        deletes_entrada = [sql for sql in sqls if 'DELETE' in sql]
+        # Contrato de remoção: on_guild_remove continua com os 3 DELETEs.
+        await on_guild_remove(cast(discord.Guild, SimpleNamespace(id=guild_id, name='G666')), bot2)
+        deletes_remove = [sql for sql in sqls if 'DELETE' in sql]
+        return deletes_entrada, deletes_remove
+
+    deletes_entrada, deletes_remove = run(scenario())
+
+    assert deletes_entrada == [], f'DELETE em caminho de entrada/retorno: {deletes_entrada}'
+    assert len(deletes_remove) == 3
