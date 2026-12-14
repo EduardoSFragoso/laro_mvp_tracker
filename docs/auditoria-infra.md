@@ -120,7 +120,7 @@ Boas práticas:
 - **Pings:** a role do aviso de respawn é pingada só no canal configurado; a lista de MVPs nunca menciona (allowed_mentions desativado no painel).
 - **Interações:** botões/selects do painel marcam `interaction.user` e só o dono da ação confirma (deleção);
 - **Logs:** sem conteúdo de mensagem de usuário; eventos nos logs são do ciclo de vida do bot (conexão, carga de settings, health).
-- Comandos via DM são ignorados (`message.guild is None` → return).
+- Comandos via DM **não** são ignorados no geral: em DM, o bot processa `!guilds`, `!notify <texto>`, `!sync` e `!channels` **somente da dona do app** (`_is_dm_channel_message` em `event/on_message.py`). Atenção: `!notify` manda DM em massa aos donos de todos os servidores em que o bot está, **sem confirmação**; esses comandos usam o prefixo `!` fixo (ignoram `COMMAND_PREFIX`). Para qualquer outra pessoa em DM, nada é processado.
 
 ## 6. CI e proteção da branch
 

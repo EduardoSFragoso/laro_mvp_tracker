@@ -35,7 +35,7 @@ pyrightconfig.json          # basic mode, venvPath .venv, src+tests
 
 ```bash
 pip install -r src/requirements.lock -r requirements-dev.txt pytest ruff pyright
-.venv/Scripts/python.exe -m pytest -q        # 58 testes
+.venv/Scripts/python.exe -m pytest -q
 .venv/Scripts/ruff.exe check .
 .venv/Scripts/ruff.exe format --check .
 .venv/Scripts/python.exe -m pyright          # 0 errors (basic)
@@ -79,14 +79,14 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 - O bot roda como usuário sem privilégios no container. O `autoheal` usa versão fixada e não precisa de rede; no deploy, atualizar essa imagem e recriar `bot` e `autoheal` conforme o comando acima.
 - Notificação só marca `notified` depois que o envio/edição no Discord funciona. `notification_pending` vive apenas em memória e permite nova tentativa enquanto a janela continua aberta.
 - `bot.guild_states: dict[int, GuildState]` — ao remover servidor, `pop(id, None)`; nunca armazenar `None` (quebra `on_ready`).
-- Comandos via DM são ignorados (`message.guild is None` → return).
+- Comandos via DM **não** são ignorados no geral: mensagens em DM com prefixo `!` são processadas se (e só se) a autora for a dona do app (`_is_dm_channel_message` em `event/on_message.py`, checa `bot.application.owner`). Comandos: `!guilds` (lista servidores), `!notify <texto>` (**manda DM em massa aos donos de todos os servidores em que o bot está, sem confirmação**), `!sync` (só responde que slash commands não são usados) e `!channels` (lista canais de track). Detalhes: esses comandos usam o prefixo `!` **fixo** (ignoram `COMMAND_PREFIX`) e operam fora do gate de admin/`tracker_ready`. Para qualquer outra pessoa em DM, nada é processado (`message.guild is None` → return no dispatcher de servidor).
 - `.env` nunca lido/commitado pelo agente (AGENTS.md). `.env.example` é o contrato de nomes.
 
 ## Armadilhas conhecidas
 
 - `bot.user` e `message.guild` podem ser `None` — todos os handlers atuais já têm guard; pyright basic pega regressões.
 - Na VM, `GUILD_ID` vazio crasha (corrigido na PR #9: env vazias viram defaults); o valor real está no `.env` da VM.
-- O pyrightresolve imports via `.venv` (`venvPath`); em CI o job `types` cria `.venv` e instala também `pytest` (não está no lockfile).
+- O pyright resolve imports via `.venv` (`venvPath`); em CI o job `types` cria `.venv` e instala também `pytest` (não está no lockfile).
 - VM E2.1.Micro tem 1 GB RAM — cuidado com sidecars pesados (autoheal ~10 MB, ok).
 - `.env` da VM: senha do Postgres definida manualmente no setup (símbolos `$`, `@`, `:/` perigosos em shell); guardada no gerenciador de senhas do dono.
 - `cron` não vem instalada na VM Ubuntu (miniatura Oracle): `sudo apt install cron` antes de criar crontab.
