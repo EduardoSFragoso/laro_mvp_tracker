@@ -2,6 +2,8 @@ name: laro-mvp-tracker
 
 services:
     db:
+        mem_limit: 384m
+        memswap_limit: 384m
         image: postgres:16
         container_name: laro-db
         logging:
@@ -34,6 +36,8 @@ services:
             retries: 10
 
     bot:
+        mem_limit: 256m
+        memswap_limit: 256m
         build: .
         container_name: laro-bot
         logging:
@@ -68,6 +72,8 @@ services:
             start_period: 60s
 
     autoheal:
+        mem_limit: 32m
+        memswap_limit: 32m
         # Vigia containers com label 'autoheal' e reinicia os que o healthcheck
         # marcar como unhealthy (o Docker puro nao faz isso sozinho).
         image: willfarrell/autoheal:1.1.0
