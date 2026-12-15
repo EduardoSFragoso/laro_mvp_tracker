@@ -112,6 +112,10 @@ jobs:
         run: |
           docker run --rm -e HEALTH_PORT=0 laro-bot:ci \
             python -c "import discord, asyncpg, aiohttp, pytz, dotenv"
+      # O serviço bot declara env_file: .env, que não existe no runner (e
+      # não deve estar no repo): cria um vazio só para a validação do compose.
+      - name: Cria .env vazio para validar o compose
+        run: touch .env
       # Valida o compose do repo (interpolação, schema) com senha de teste.
       - name: Validar compose com senha de teste
         env:
