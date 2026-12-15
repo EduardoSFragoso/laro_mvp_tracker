@@ -48,9 +48,7 @@ class TrackTimer:
         # Janelas abertas (r1 <= 0 <= r2): mantêm/atualizam o aviso vivo
         # do canal; o ping da role acontece só quando algo abre agora.
         open_entries = [
-            entry_state
-            for entry_state in channel_state.entry_states
-            if int(entry_state.r1) <= 0 <= int(entry_state.r2)
+            entry_state for entry_state in channel_state.entry_states if int(entry_state.r1) <= 0 <= int(entry_state.r2)
         ]
         await channel_service.update_notification(bot, channel_state, open_entries, new_entries=fresh_open)
         channel = channel_service.get_channel_from_guild(guild, channel_state.id_channel)
