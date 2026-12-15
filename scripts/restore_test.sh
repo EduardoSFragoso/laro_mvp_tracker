@@ -54,9 +54,13 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 CONTAINER="$NOME"
+# Contêiner sem portas e descartável: trust é suficiente (a imagem do
+# Postgres exige POSTGRES_PASSWORD ou este método para inicializar).
 docker run -d --name "$NOME" --rm \
   --memory 256m --memory-swap 256m \
+  -e POSTGRES_USER=postgres \
   -e POSTGRES_DB=restore_teste \
+  -e POSTGRES_HOST_AUTH_METHOD=trust \
   "$IMAGEM" > /dev/null
 
 PRONTO=0
