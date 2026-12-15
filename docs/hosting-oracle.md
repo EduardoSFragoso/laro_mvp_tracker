@@ -99,8 +99,11 @@ docker compose logs --no-color --since 10m bot   # procurar Traceback
 Backup do dado do bot (rastreios/roles/settings):
 
 ```bash
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup-$(date +%F).sql
+# dump manual (arquivo FORA da pasta do projeto, ex.: ~/backup_laro/):
+cd ~/laro_mvp_tracker
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/backup_laro/manual_$(date +%F).sql
 # restaurar: cat backup.sql | docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# backup diário automatizado e ensaio de restauração: scripts/backup_laro.sh e scripts/restore_test.sh
 ```
 ## 7. Endurecimento do compose (2026-12-15; vale só a partir do próximo deploy)
 
