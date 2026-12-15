@@ -466,6 +466,9 @@ def test_restore_test_contagem_de_mvp_nao_numerica_falha(tmp_path):
     fake.write_text(
         '#!/bin/bash\n'
         f'echo "docker $*" >> "{log.as_posix()}"\n'
+        'case "$1" in\n'
+        '  logs) echo "database system is ready to accept connections" ;;\n'
+        'esac\n'
         'case "$*" in\n'
         '  *pg_tables*) echo "mvp" ;;\n'
         '  *count*FROM*mvp*) echo "muito" ;;\n'
