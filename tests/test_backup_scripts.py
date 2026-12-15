@@ -66,6 +66,16 @@ def dump_sem_enchimento() -> str:
     return 'CREATE TABLE public.mvp ();\nCREATE TABLE public.guild ();\nPostgreSQL database dump complete\n'
 
 
+def dump_grande_valido() -> str:
+    """Dump VÁLIDO com mais de 300 KB descompactados: tabelas no topo (como no
+    pg_dump real) e meio preenchido com comentários SQL. Pega o bug do
+    `gzip -dc | grep -q` sob pipefail (SIGPIPE no gzip em dumps grandes)."""
+    linhas = ['--', 'CREATE TABLE public.guild (', ');', 'CREATE TABLE public.mvp (', ');']
+    linhas += [f'-- linha de enchimento {i:06d} do dump de teste' for i in range(15000)]
+    linhas.append('PostgreSQL database dump complete')
+    return '\n'.join(linhas) + '\n'
+
+
 PAR_URL = 'https://par.exemplo/objecto?par=escrita'
 HC_URL = 'https://hc.exemplo/ping/backup-laro'
 
@@ -73,12 +83,22 @@ HC_URL = 'https://hc.exemplo/ping/backup-laro'
 class Fakes:
     """Ambiente de execução: binários falsos de docker/curl + diretórios."""
 
-    def __init__(self, tmp_path: Path, dump: Path | None, docker_falha: bool = False, curl_falha: bool = False):
+    def __init__(
+        self,
+        tmp_path: Path,
+        dump: Path | None,
+        docker_falha: bool = False,
+        curl_falha: bool = False,
+        criar_backup_dir: bool = True,
+    ):
         self.base = tmp_path
         self.bin_dir = tmp_path / 'bin'
         self.bin_dir.mkdir(parents=True)
         self.backup_dir = tmp_path / 'backup_laro'
-        self.backup_dir.mkdir(parents=True)
+        if criar_backup_dir:
+            # Pré-criado apenas em testes que não exercitam o mkdir do script
+            # (o modo do diretório criado pelo script é testado à parte).
+            self.backup_dir.mkdir(parents=True)
         self.log = tmp_path / 'fakes.log'
 
         def script_fake(nome: str, corpo: str) -> None:
@@ -271,6 +291,96 @@ def test_upload_falhando_preserva_dumps_antigos_da_rotacao(tmp_path):
     assert antigo.exists(), 'rotação rodou antes do upload bem-sucedido'
 
 
+def test_dump_grande_valido_mais_de_300kb_sobe(tmp_path):
+    # Dump VÁLIDO grande: `gzip -dc | grep -q` sob pipefail rejeitava (SIGPIPE
+    # no gzip quando o dump passa do buffer do pipe). Roda 3 vezes no mesmo
+    # teste para pegar intermitência.
+    for i in range(3):
+        dump_arquivo = tmp_path / f'grande_{i}.sql'
+        texto = dump_grande_valido()
+        dump_arquivo.write_text(texto, encoding='utf-8')
+        assert len(texto) > 300_000, f'fixture pequena demais: {len(texto)} bytes'
+        fakes = Fakes(tmp_path / f'iter{i}', dump=dump_arquivo)
+
+        resultado = fakes.rodar_backup()
+
+        assert resultado.returncode == 0, f'iteração {i}: {resultado.stdout} {resultado.stderr}'
+        assert len(fakes.puts()) == 1, f'iteração {i}'
+        assert len(fakes.pings_sucesso()) == 1, f'iteração {i}'
+        assert fakes.pings_falha() == [], f'iteração {i}'
+        assert len(fakes.dumps_no_diretorio()) == 1, f'iteração {i}'
+
+
+def test_dump_com_mvp_sem_guild_nao_sobe(tmp_path):
+    linhas = ['--', 'CREATE TABLE public.mvp (', ');']
+    linhas += [f'-- enchimento {i}' for i in range(120)]
+    linhas.append('PostgreSQL database dump complete')
+    dump_arquivo = tmp_path / 'so_mvp.sql'
+    dump_arquivo.write_text('\n'.join(linhas) + '\n', encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c7', dump=dump_arquivo)
+
+    resultado = fakes.rodar_backup()
+
+    verificar_falha(fakes, resultado)
+
+
+def test_dump_com_guild_sem_mvp_nao_sobe(tmp_path):
+    linhas = ['--', 'CREATE TABLE public.guild (', ');']
+    linhas += [f'-- enchimento {i}' for i in range(120)]
+    linhas.append('PostgreSQL database dump complete')
+    dump_arquivo = tmp_path / 'so_guild.sql'
+    dump_arquivo.write_text('\n'.join(linhas) + '\n', encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c8', dump=dump_arquivo)
+
+    resultado = fakes.rodar_backup()
+
+    verificar_falha(fakes, resultado)
+
+
+def test_par_url_file_ausente_pinga_fail_e_sai(tmp_path):
+    dump_arquivo = tmp_path / 'dump_ok3.sql'
+    dump_arquivo.write_text(dump_bom(), encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c9', dump=dump_arquivo)
+    fakes.par_file.unlink()  # ~/.laro_par_url sumiu na VM
+
+    resultado = fakes.rodar_backup()
+
+    verificar_falha(fakes, resultado)
+
+
+def test_hc_url_file_ausente_sai_sem_pingar_nem_subir(tmp_path):
+    dump_arquivo = tmp_path / 'dump_ok4.sql'
+    dump_arquivo.write_text(dump_bom(), encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c10', dump=dump_arquivo)
+    fakes.hc_file.unlink()  # ~/.laro_backup_hc_url sumiu na VM
+
+    resultado = fakes.rodar_backup()
+
+    assert resultado.returncode != 0, resultado.stdout
+    assert fakes.puts() == []
+    assert fakes.pings_sucesso() == [] and fakes.pings_falha() == []
+    # Nenhuma URL/caminho de segredo vazou na saída.
+    assert PAR_URL not in resultado.stdout and HC_URL not in resultado.stdout
+
+
+def test_backup_dir_criado_pelo_script_fica_com_700(tmp_path):
+    # O umask 077 tem que valer no mkdir -p do BACKUP_DIR: diretório criado
+    # pelo script nasce 700 (checagem rígida só em POSIX; no Windows o stat()
+    # do Python não reflete o modo — o texto do script é coberto no caminho feliz).
+    dump_arquivo = tmp_path / 'dump_ok5.sql'
+    dump_arquivo.write_text(dump_bom(), encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c11', dump=dump_arquivo, criar_backup_dir=False)
+    assert not fakes.backup_dir.exists()
+
+    resultado = fakes.rodar_backup()
+
+    assert resultado.returncode == 0, f'saída: {resultado.stdout} {resultado.stderr}'
+    assert fakes.backup_dir.exists()
+    if os.name == 'posix':
+        modo = fakes.backup_dir.stat().st_mode & 0o777
+        assert modo == 0o700, oct(modo)
+
+
 # ---------------------------------------------------------------------------
 # Higiene do artefato
 # ---------------------------------------------------------------------------
@@ -339,6 +449,62 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
     # O trap limpou o contêiner mesmo com o run falhando (chamada explícita
     # `docker rm -f`; a linha do run contém "--rm" e não conta).
     assert any(c.startswith('docker rm -f') for c in chamadas), chamadas
+
+
+def test_restore_test_contagem_de_mvp_nao_numerica_falha(tmp_path):
+    # psql devolveu texto não numérico no count(*) de mvp (erro/lixo):
+    # o ensaio tem que falhar com "contagem de mvp inválida", nunca OK.
+    base = tmp_path / 'restore_contagem'
+    bin_dir = base / 'bin'
+    bin_dir.mkdir(parents=True)
+    log = base / 'fakes.log'
+    fake = bin_dir / 'docker'
+    fake.write_text(
+        '#!/bin/bash\n'
+        f'echo "docker $*" >> "{log.as_posix()}"\n'
+        'case "$*" in\n'
+        '  *pg_tables*) echo "mvp" ;;\n'
+        '  *count*FROM*mvp*) echo "muito" ;;\n'
+        'esac\n'
+        'exit 0\n',
+        encoding='utf-8',
+        newline='\n',
+    )
+    fake.chmod(0o755)
+    proj = base / 'proj'
+    proj.mkdir()
+    (proj / 'docker-compose.yml').write_text(
+        'services:\n  db:\n    image: postgres:16\n', encoding='utf-8', newline='\n'
+    )
+    sql = proj / 'sql'
+    sql.mkdir()
+    (sql / 'laro.sql').write_text('CREATE TABLE mvp (id bigint);\n', encoding='utf-8', newline='\n')
+    backup = base / 'backup'
+    backup.mkdir()
+    # Dump .sql.gz de verdade (o gzip -dc do script precisa conseguir lê-lo):
+    # conteúdo irrelevantes — o docker falso "restaura" sem consumir nada.
+    import gzip
+
+    (backup / '20260101_000000.sql.gz').write_bytes(gzip.compress(b'-- dump de teste\n'))
+
+    env = os.environ.copy()
+    env['PATH'] = f'{bin_dir}{os.pathsep}{env["PATH"]}'
+    env['BACKUP_DIR'] = str(backup)
+    env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
+    resultado = subprocess.run(
+        [_bash(), str(RAIZ / 'scripts' / 'restore_test.sh')],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',  # mensagens do script têm acentos; default do Windows é cp1252
+        timeout=60,
+    )
+
+    assert resultado.returncode != 0, resultado.stdout
+    saida = resultado.stdout + resultado.stderr
+    assert 'RESTORE_FAIL' in saida
+    assert 'contagem de mvp inválida' in saida
+    assert 'RESTORE_OK' not in saida
 
 
 def test_script_de_restore_nao_tem_nenhuma_url():

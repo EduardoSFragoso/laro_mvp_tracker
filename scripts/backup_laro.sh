@@ -24,12 +24,25 @@ PAR_URL_FILE="${PAR_URL_FILE:-$HOME/.laro_par_url}"
 HC_URL_FILE="${HC_URL_FILE:-$HOME/.laro_backup_hc_url}"
 
 # Ping de falha: best effort, nunca mascara o erro original e nunca imprime a URL.
+# Sem URL do healthchecks não há o que pingar (return 0).
 ping_falha() {
+  [ -n "${HC_URL:-}" ] || return 0
   curl -sf -m 10 "$HC_URL/fail" > /dev/null || true
 }
 
-URL="$(cat "$PAR_URL_FILE")"
+# healthchecks PRIMEIRO: se o arquivo do PAR faltar, ainda dá para pingar /fail.
+if [ ! -r "$HC_URL_FILE" ]; then
+  echo 'backup_laro: arquivo do healthchecks não encontrado (HC_URL_FILE); abortando.' >&2
+  exit 1
+fi
 HC_URL="$(cat "$HC_URL_FILE")"
+
+if [ ! -r "$PAR_URL_FILE" ]; then
+  echo 'backup_laro: arquivo do PAR não encontrado (PAR_URL_FILE); backup não pode ser enviado.' >&2
+  ping_falha
+  exit 1
+fi
+URL="$(cat "$PAR_URL_FILE")"
 
 mkdir -p "$BACKUP_DIR"
 TS=$(date -u +%Y%m%d_%H%M%S)
@@ -37,7 +50,8 @@ DUMP="$BACKUP_DIR/$TS.sql.gz"
 # Dump nasce em temporário: se qualquer etapa falhar, o trap apaga e o
 # diretório de backup não fica com arquivo parcial.
 TMP="$(mktemp "$BACKUP_DIR/.dump_tmp.XXXXXX")"
-trap 'rm -f "$TMP"' EXIT
+PLAIN="$(mktemp "$BACKUP_DIR/.dump_plain.XXXXXX")"
+trap 'rm -f "$TMP" "$PLAIN"' EXIT
 
 # Dump via docker (pipefail: saída 1 do docker propaga para o pipeline).
 if ! docker compose -f "$COMPOSE_FILE" exec -T db \
@@ -50,6 +64,10 @@ fi
 # ---------------------------------------------------------------------------
 # Validação ANTES do upload: um dump vazio ou truncado (porém gzip-válido)
 # não pode sobrescrever o objeto bom no OCI.
+# ATENÇÃO: nada de `gzip -dc ... | grep -q` sob pipefail — em dumps maiores
+# que o buffer do pipe (~64 KB) o grep -q sai cedo, o gzip leva SIGPIPE (141)
+# e um dump VÁLIDO seria rejeitado. Descomprime UMA VEZ para arquivo e os
+# greps rodam sobre o ARQUIVO.
 # ---------------------------------------------------------------------------
 if ! gzip -t "$TMP"; then
   echo 'backup_laro: dump corrompido (gzip -t falhou); upload cancelado.' >&2
@@ -57,7 +75,13 @@ if ! gzip -t "$TMP"; then
   exit 1
 fi
 
-TAM_DECOMPACTADO=$(gzip -dc "$TMP" | wc -c)
+if ! gzip -dc "$TMP" > "$PLAIN"; then
+  echo 'backup_laro: dump corrompido (gzip não descompacta); upload cancelado.' >&2
+  ping_falha
+  exit 1
+fi
+
+TAM_DECOMPACTADO=$(wc -c < "$PLAIN")
 if [ "$TAM_DECOMPACTADO" -lt 1024 ]; then
   echo "backup_laro: dump descompactado tem $TAM_DECOMPACTADO bytes (mínimo 1024); upload cancelado." >&2
   ping_falha
@@ -65,19 +89,19 @@ if [ "$TAM_DECOMPACTADO" -lt 1024 ]; then
 fi
 
 # Linha final do pg_dump (versões novas imprimem \unrestrict depois; tanto faz).
-if ! gzip -dc "$TMP" | grep -q 'PostgreSQL database dump complete'; then
+if ! grep -q 'PostgreSQL database dump complete' "$PLAIN"; then
   echo 'backup_laro: dump sem a linha final "PostgreSQL database dump complete" (truncado); upload cancelado.' >&2
   ping_falha
   exit 1
 fi
 
 # Tabelas essenciais presentes no dump.
-if ! gzip -dc "$TMP" | grep -q 'CREATE TABLE public.guild ('; then
+if ! grep -q 'CREATE TABLE public.guild (' "$PLAIN"; then
   echo 'backup_laro: dump sem CREATE TABLE public.guild; upload cancelado.' >&2
   ping_falha
   exit 1
 fi
-if ! gzip -dc "$TMP" | grep -q 'CREATE TABLE public.mvp ('; then
+if ! grep -q 'CREATE TABLE public.mvp (' "$PLAIN"; then
   echo 'backup_laro: dump sem CREATE TABLE public.mvp; upload cancelado.' >&2
   ping_falha
   exit 1
