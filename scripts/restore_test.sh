@@ -18,6 +18,7 @@ COMPOSE_FILE="${COMPOSE_FILE:-$HOME/laro_mvp_tracker/docker-compose.yml}"
 
 DUMP="${1:-}"
 if [ -z "$DUMP" ]; then
+  # shellcheck disable=SC2012  # ls -t é portátil (find -printf não existe no macOS)
   DUMP=$(ls -1t "$BACKUP_DIR"/*.sql.gz 2>/dev/null | head -n 1 || true)
 fi
 if [ -z "$DUMP" ] || [ ! -f "$DUMP" ]; then
