@@ -40,7 +40,7 @@ git log --all --diff-filter=A --name-only --format= | grep -Ei '\.env|\.pem|\.ke
 
 ## 2. Banco (Postgres no compose, volume local)
 
-- O Postgres **não publica porta**: só a rede interna do compose (`docker-compose.yml`, comentário no serviço `db`). Acesso do host via `docker compose exec db psql -U postgres -d laro`.
+- O Postgres **não publica porta**: só a rede interna do compose (`docker-compose.yml`, comentário no serviço `db`). Acesso do host via `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" ...'`.
 - `DATABASE_URL` fica no `.env` fora do Git em cada ambiente que executa o bot; nunca no repo. Não existe frontend neste projeto.
 - O projeto é single-tenant e usa a role dona do banco (`POSTGRES_USER`). Aceito por simplicidade; revisitar se um dia expor API.
 - **Backup automático diário** (implementado em 2026-11-23, validado também manualmente):
@@ -67,7 +67,7 @@ docker compose exec db pg_dump -U postgres laro > backup_sim_teste.sql
 docker run -d --name laro-db-teste -e POSTGRES_PASSWORD=teste -e POSTGRES_DB=laro postgres:16
 # esperar: for i in $(seq 1 30); do docker exec laro-db-teste pg_isready -U postgres -d laro && break; sleep 1; done
 docker cp backup_sim_teste.sql laro-db-teste:/tmp/
-docker exec laro-db-teste psql -U postgres -d laro -v ON_ERROR_STOP=1 -f /tmp/backup_sim_teste.sql | tail -15
+docker exec laro-db-teste sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /tmp/backup_sim_teste.sql' | tail -15
 docker rm -f laro-db-teste
 ```
 

@@ -55,7 +55,7 @@ O `docker-compose.yml` já cobre a resiliência local:
 
 Importante: o `db` **não publica porta alguma** — o Postgres fica apenas na
 rede interna do compose; no host, acesse com
-`docker compose exec db psql -U postgres -d laro`.
+`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" ...'`.
 
 ## 4. Alarme quando o bot parar (monitor externo)
 
@@ -99,6 +99,24 @@ docker compose logs --no-color --since 10m bot   # procurar Traceback
 Backup do dado do bot (rastreios/roles/settings):
 
 ```bash
-docker compose exec -T db pg_dump -U postgres laro > backup-$(date +%F).sql
-# restaurar: cat backup.sql | docker compose exec -T db psql -U postgres -d laro
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup-$(date +%F).sql
+# restaurar: cat backup.sql | docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
+## 7. Endurecimento do compose (2026-12-15; vale só a partir do próximo deploy)
+
+O `docker-compose.yml` passou a ter: rotação de logs (`json-file`, 10 MiB × 3 por serviço), limites de memória (bot 256m, db 384m, autoheal 32m, sem swap extra), imagens fixadas por digest, endurecimento dos contêineres (`no-new-privileges` em todos; bot read-only com `cap_drop: ALL` e `tmpfs: /tmp`; autoheal read-only) e `POSTGRES_PASSWORD` **obrigatória**. A VM segue com a configuração antiga até o dono rodar o próximo `docker compose up -d --build`.
+
+- **O que muda no deploy**: os três contêineres são recriados (logging/memória/endurecimento só valem em contêiner novo); o db reinicia por alguns segundos (bot fica alguns instantes sem banco; os dados do volume `laro_pgdata` não são afetados). Garanta `POSTGRES_PASSWORD=` definida no `.env` da VM antes do up.
+- **Validar antes** (não sobe nada):
+  ```bash
+  docker compose config -q && echo ok   # falha se faltar POSTGRES_PASSWORD
+  ```
+- **Conferir depois**:
+  ```bash
+  docker inspect -f '{{.Name}} {{.HostConfig.LogConfig.Config}}' laro-db laro-bot laro-autoheal
+  # esperado: map[max-file:3 max-size:10m] nos três
+  docker inspect -f '{{.Name}} {{.HostConfig.Memory}}' laro-db laro-bot laro-autoheal
+  # esperado: 402653184 (db 384m) / 268435456 (bot 256m) / 33554432 (autoheal 32m)
+  ```
+- **Reverter**: `git revert` do commit do endurecimento (ou `git checkout <sha-anterior> -- docker-compose.yml Dockerfile`) e `docker compose up -d --build`.
+

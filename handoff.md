@@ -62,7 +62,7 @@ Os dois testes que fixavam o comportamento de risco do `load_database` foram ren
 ## Servidores órfãos (política desde o PR 4, estendida no PR 5)
 
 - **Não há mais limpeza automática** de servidores ausentes de `bot.guilds` no `load_database`. Motivo: GUILD_DELETE com `unavailable=true` não dispara `guild_remove` (discord.py 2.7.1, `discord/state.py` L1351-1356: `dispatch('guild_unavailable')` e `return`), e o retorno de indisponibilidade dispara `guild_available`, não `guild_join` (L1331-1334) — ou seja, o servidor some de `bot.guilds` durante uma queda momentânea e volta depois; apagar no on_ready destruiria rastreios de servidores ativos. A saída real do bot segue coberta pelo `on_guild_remove` (GUILD_DELETE sem `unavailable`).
-- Como o Discord não lista `bot.guilds` via SQL, órfãos aparecem assim: na inicialização, o log emite `N servidor(es) no banco sem correspondência em bot.guilds ...; linhas PRESERVADAS: <ids>` (procure `WARNING` no log do container: `docker compose logs bot | grep PRESERVADAS`). Para ver o tamanho de cada órfão no banco: `docker compose exec db psql -U laro -c "SELECT id, (SELECT count(*) FROM mvp_guild WHERE id_guild=guild.id) AS rastreios, (SELECT count(*) FROM mvp_guild_log WHERE id_guild=guild.id) AS logs FROM guild ORDER BY id;"` (comando de leitura; compare os IDs com os servidores que o bot realmente tem).
+- Como o Discord não lista `bot.guilds` via SQL, órfãos aparecem assim: na inicialização, o log emite `N servidor(es) no banco sem correspondência em bot.guilds ...; linhas PRESERVADAS: <ids>` (procure `WARNING` no log do container: `docker compose logs bot | grep PRESERVADAS`). Para ver o tamanho de cada órfão no banco: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, (SELECT count(*) FROM mvp_guild WHERE id_guild=guild.id) AS rastreios, (SELECT count(*) FROM mvp_guild_log WHERE id_guild=guild.id) AS logs FROM guild ORDER BY id;"` (comando de leitura; compare os IDs com os servidores que o bot realmente tem).
 - **Qualquer DELETE manual de órfão exige backup antes (`~/backup_laro.sh` na VM) e confirmação do dono.** Nunca rodar com o bot em indisponibilidade.
 - **Nenhum evento de entrada/retorno de servidor apaga dados** (PR 5): `on_guild_join` e `on_guild_available` usam o mesmo caminho (`guild_service.ensure_guild_state`) — servidor já conhecido não toca no banco; servidor com linha antiga recupera configurações e rastreios guardados; servidor realmente novo recebe `INSERT INTO guild(id)` com defaults. **Só `on_guild_remove` apaga** (GUILD_DELETE sem `unavailable`: saída real, evento confiável).
 - Fluxo de eventos de servidor: `on_ready` (load_database: cria estado dos presentes, preserva ausentes com aviso no log) → `on_guild_unavailable` (só `log.warning` com o id; não mexe em estado nem banco) → `on_guild_available` (reconstrói GuildState + entradas via `ensure_guild_state`) / `on_guild_join` (mesmo caminho) → `on_guild_remove` (único caminho que apaga: 3 DELETEs numa transação, `pop` do estado só depois do commit).
@@ -83,7 +83,9 @@ Os dois testes que fixavam o comportamento de risco do `load_database` foram ren
 cd ~/laro_mvp_tracker && git pull && docker compose pull autoheal && docker compose up -d --build bot autoheal
 ```
 
-Banco: `docker compose exec db psql -U postgres -d laro` (porta NÃO publicada fora do compose).
+Banco: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'` (porta NÃO publicada fora do compose; o usuário vem de POSTGRES_USER).
+
+Endurecimento do compose (PR 7): a VM só adota a configuração nova (rotação de logs, limites de memória, digests, contêineres endurecidos, POSTGRES_PASSWORD obrigatória) no próximo `docker compose up -d --build`; o que muda, validar antes (`docker compose config -q`), conferir depois (`docker inspect` de LogConfig/Memory) e reverter: `docs/hosting-oracle.md` seção 7.
 
 Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilhada. A regra TCP 443 é necessária para outro projeto; mudanças nela afetam ambas as VMs. Não remover sem avaliar esse impacto.
 
@@ -145,6 +147,7 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 | Travado (healthcheck unhealthy) | container `laro-autoheal` reinicia (varre a cada 60s) |
 | Tudo morto / VM fora | healthchecks.io → e-mail |
 | VM sobrecarregada | alarme Oracle `laro-cpu-alta` (CpuUtilization > 80% por 10 min) → tópico `alertas-laro` → e-mail |
+| Memória | limites no compose (bot 256m, db 384m, autoheal 32m, sem swap extra) — observar com `docker stats`; num OOM o contêiner é morto e `restart: unless-stopped` o traz de volta |
 | Perda do volume do banco | `~/backup_laro.sh` na VM, cron `0 4 * * *`: dump+gzip → OCI `laro-db-backups` (objeto único via PAR de escrita) → rotação local 7 dias → ping no healthchecks `backup-laro` (grace 1h). URLs secretas em `~/.laro_par_url` e `~/.laro_backup_hc_url` (600, fora do repo). Detalhes: `docs/auditoria-infra.md` seção 2 |
 
 ## Pendências

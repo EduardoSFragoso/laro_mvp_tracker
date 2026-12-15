@@ -21,7 +21,7 @@ services:
             POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
             POSTGRES_DB: ${POSTGRES_DB:-laro}
         # Porta NÃO publicada: o Postgres fica só na rede interna do compose
-        # (acesso do host: 'docker compose exec db psql -U postgres -d laro').
+        # (acesso do host: "docker compose exec db sh -c 'psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" ...'").
         # Para desenvolvimento com o bot rodando no host, descomente:
         # ports:
         #     - '127.0.0.1:5432:5432'
