@@ -2,8 +2,9 @@
 
 Cada !track faz transação no banco e edita a mensagem do canal (rate limit
 do Discord): limitar a frequência por usuário protege os dois. O cooldown
-NÃO se aplica ao clique no select nem ao modal ➕ — eles completam/comandam
-uma interação já aceita pelo ponto de entrada (track_core).
+NÃO se aplica ao clique no select — ele é continuação de um !track já
+aceito. O modal ➕ da mensagem viva é OUTRO ponto de entrada de rastreio e
+hoje TAMBÉM não passa pelo cooldown (só pelo lock de consistência do canal).
 
 Janela fixa (TRACK_COOLDOWN_SECS) sem variável de ambiente: é um limite de
 proteção, não configuração operacional.
