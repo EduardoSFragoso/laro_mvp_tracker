@@ -409,13 +409,14 @@ def test_script_de_backup_valida_o_gzip_antes_do_upload():
     assert pos_gzip_t < texto.find('-X PUT'), 'gzip -t precisa vir antes do upload'
 
 
-def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
+def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha(tmp_path: Path):
     # O trap do restore_test.sh tem que remover o contêiner mesmo quando o
     # docker run falha (Ctrl-C incluído): o docker falso registra as chamadas
-    # e falha apenas no `run`.
-    base = RAIZ / 'tests' / '.tmp_restore_trap'
+    # e falha apenas no `run`. Diretório do pytest (tmp_path) para não colidir
+    # com outras instâncias da suíte em paralelo.
+    base = tmp_path
     bin_dir = base / 'bin'
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True)
     log = base / 'fakes.log'
     fake = bin_dir / 'docker'
     fake.write_text(
@@ -426,32 +427,29 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
     fake.chmod(0o755)
     # Projeto mínimo: COMPOSE_FILE com imagem do db + sql/laro.sql ao lado.
     proj = base / 'proj'
-    proj.mkdir(exist_ok=True)
+    proj.mkdir()
     (proj / 'docker-compose.yml').write_text(
         'services:\n  db:\n    image: postgres:16\n', encoding='utf-8', newline='\n'
     )
     sql = proj / 'sql'
-    sql.mkdir(exist_ok=True)
+    sql.mkdir()
     (sql / 'laro.sql').write_text('CREATE TABLE mvp (id bigint);\n', encoding='utf-8', newline='\n')
     backup = base / 'backup'
-    backup.mkdir(exist_ok=True)
+    backup.mkdir()
     (backup / '20260101_000000.sql.gz').write_bytes(b'x')
 
-    try:
-        env = os.environ.copy()
-        env['PATH'] = f'{bin_dir}{os.pathsep}{env["PATH"]}'
-        env['BACKUP_DIR'] = str(backup)
-        env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
-        resultado = subprocess.run(
-            [_bash(), str(RAIZ / 'scripts' / 'restore_test.sh')],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        chamadas = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
-    finally:
-        shutil.rmtree(base, ignore_errors=True)
+    env = os.environ.copy()
+    env['PATH'] = f'{bin_dir}{os.pathsep}{env["PATH"]}'
+    env['BACKUP_DIR'] = str(backup)
+    env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
+    resultado = subprocess.run(
+        [_bash(), str(RAIZ / 'scripts' / 'restore_test.sh')],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    chamadas = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
 
     assert resultado.returncode != 0, resultado.stdout
     assert any('run' in c for c in chamadas), chamadas
