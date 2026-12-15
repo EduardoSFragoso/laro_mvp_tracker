@@ -52,8 +52,10 @@ git log --all --diff-filter=A --name-only --format= | grep -Ei '\.env|\.pem|\.ke
   - Restore: baixar o objeto do bucket (console → aba Objects → *Download*, ou PAR de leitura temporário) e aplicar o mesmo procedimento de restore validado abaixo.
 
 ```bash
-# dump manual de leitura (nome de arquivo com data, sem pessoal):
-docker compose exec db pg_dump -U postgres laro > backup_$(date +%F).sql
+# dump manual de leitura (usuário/banco vêm do env do contêiner; arquivo
+# FORA da pasta do projeto, para não virar resíduo versionável):
+cd ~/laro_mvp_tracker
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/backup_laro/manual_$(date +%F).sql
 ```
 
 - Restaurações do dump já validadas:
@@ -62,11 +64,12 @@ docker compose exec db pg_dump -U postgres laro > backup_$(date +%F).sql
 
 ```bash
 # simulação de restore (não toca na produção; container morre depois):
+# hoje prefira o ensaio automatizado: scripts/restore_test.sh (versionado).
 cd ~/laro_mvp_tracker
-docker compose exec db pg_dump -U postgres laro > backup_sim_teste.sql
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/backup_laro/backup_sim_teste.sql
 docker run -d --name laro-db-teste -e POSTGRES_PASSWORD=teste -e POSTGRES_DB=laro postgres:16
 # esperar: for i in $(seq 1 30); do docker exec laro-db-teste pg_isready -U postgres -d laro && break; sleep 1; done
-docker cp backup_sim_teste.sql laro-db-teste:/tmp/
+docker cp ~/backup_laro/backup_sim_teste.sql laro-db-teste:/tmp/
 docker exec laro-db-teste sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /tmp/backup_sim_teste.sql' | tail -15
 docker rm -f laro-db-teste
 ```
