@@ -52,6 +52,25 @@ async def restaurar_entradas_e_logs(bot: Bot, guild_state: GuildState, conn) -> 
         await entry_service.load_channel_entries(bot, conn, channel_state)
 
 
+def bot_em_partida(bot: Bot) -> bool:
+    """Verdadeiro durante a janela de partida do discord.py (antes do on_ready).
+
+    _delay_ready (discord/state.py 606-650) despacha guild_available/guild_join
+    para cada servidor ANTES do ready — a cada (re)conexão. Na partida fria a
+    pool não existe (tracker_ready falso, bot.py 21). Na reconexão, porém,
+    tracker_ready ficou True do ciclo anterior (on_ready só o marca False no
+    PRÓPRIO início, que ocorre depois do burst) e o event _ready do client
+    também não é limpo (client.py 371-372/621): o sinal confiável da janela é
+    _connection._ready_state, criado em parse_ready (state.py 658) e apagado
+    ao fim de _delay_ready (state.py 641). getattr com defaults mantém os fakes
+    dos testes (sem tracker_ready/_connection) se comportando como bot pronto.
+    """
+    if not getattr(bot, 'tracker_ready', True):
+        return True
+    connection = getattr(bot, '_connection', None)
+    return getattr(connection, '_ready_state', None) is not None
+
+
 async def ensure_guild_state(bot: Bot, guild: discord.Guild) -> None:
     """Garante que o servidor tenha GuildState e linha no banco — sem apagar NADA.
 
