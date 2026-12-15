@@ -39,8 +39,13 @@ DUMP="$BACKUP_DIR/$TS.sql.gz"
 TMP="$(mktemp "$BACKUP_DIR/.dump_tmp.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 
-docker compose -f "$COMPOSE_FILE" exec -T db \
-  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > "$TMP"
+# Dump via docker (pipefail: saída 1 do docker propaga para o pipeline).
+if ! docker compose -f "$COMPOSE_FILE" exec -T db \
+  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > "$TMP"; then
+  echo 'backup_laro: falha no pg_dump (docker).' >&2
+  ping_falha
+  exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Validação ANTES do upload: um dump vazio ou truncado (porém gzip-válido)
@@ -86,7 +91,9 @@ if ! curl -sf -X PUT --data-binary @"$TMP" "$URL"; then
 fi
 
 # Só agora o dump vira arquivo definitivo (validado e enviado).
+# chmod explícito: não depender só do umask do ambiente.
 mv "$TMP" "$DUMP"
+chmod 600 "$DUMP"
 
 # Rotação local: só mantém dumps dos últimos 7 dias (após upload bem-sucedido).
 find "$BACKUP_DIR" -maxdepth 1 -name '*.sql.gz' -mtime +7 -delete
