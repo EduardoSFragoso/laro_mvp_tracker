@@ -136,6 +136,20 @@ jobs:
           docker inspect -f '{{.HostConfig.LogConfig.Config}}' laro-db | grep -o 'max-size:10m'
           docker inspect -f '{{.HostConfig.LogConfig.Config}}' laro-db | grep -o 'max-file:3'
           [ "$(docker inspect -f '{{.HostConfig.Memory}}' laro-db)" = '402653184' ]
+      # Exercita o digest do autoheal no runtime: contêiner read-only
+      # deve rodar com logs limpos (sem 'error'/'denied').
+      - name: Sobe o autoheal e confere read-only e logs limpos
+        env:
+          POSTGRES_PASSWORD: senha-teste-ci-descartavel
+        run: |
+          docker compose -p laro_ci up -d autoheal
+          sleep 10
+          [ "$(docker inspect -f '{{.State.Running}}' laro-autoheal)" = 'true' ]
+          [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' laro-autoheal)" = 'true' ]
+          if docker logs laro-autoheal 2>&1 | grep -i -e error -e denied; then
+            echo 'logs do autoheal contêm error/denied'
+            exit 1
+          fi
       - name: Derruba o projeto de teste do CI
         if: always()
         env:

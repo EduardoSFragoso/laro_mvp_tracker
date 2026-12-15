@@ -138,6 +138,39 @@ def test_db_tem_apenas_no_new_privileges():
 
 
 # ---------------------------------------------------------------------------
+# Endurecimento negativo: nenhum serviço pode ganhar privilégios extras
+# ---------------------------------------------------------------------------
+
+
+def test_nenhum_servico_tem_flags_de_privilegio():
+    for nome, servico in carregar_compose()['services'].items():
+        # Sem modo privilegiado, sem capacidades adicionais, sem dispositivos
+        # de host e sem compartilhar namespaces (pid/ipc/userns) com o host.
+        for chave in ('privileged', 'cap_add', 'devices', 'pid', 'ipc', 'userns_mode'):
+            assert chave not in servico, f'{nome}: {chave} não permitido'
+        # network_mode: só o 'none' do autoheal (host expõe tudo).
+        rede = servico.get('network_mode')
+        assert rede in (None, 'none'), f'{nome}: network_mode {rede!r} não permitido'
+        # Nunca rodar como root explicitamente.
+        usuario = servico.get('user')
+        assert usuario not in ('root', '0'), f'{nome}: user {usuario!r} não permitido'
+
+
+def test_bot_nao_monta_volume_nenhum():
+    # O bot não monta nada hoje (tmpfs /tmp não é volume) e não pode passar
+    # a montar — em particular o docker.sock.
+    bot = carregar_compose()['services']['bot']
+    assert bot.get('volumes', []) == [], bot.get('volumes')
+
+
+def test_docker_sock_somente_no_autoheal():
+    for nome, servico in carregar_compose()['services'].items():
+        for volume in servico.get('volumes', []):
+            if 'docker.sock' in volume:
+                assert nome == 'autoheal', f'{nome} não pode montar docker.sock'
+
+
+# ---------------------------------------------------------------------------
 # dependabot.yml
 # ---------------------------------------------------------------------------
 
@@ -170,3 +203,20 @@ def test_ci_job_docker_prova_senha_obrigatoria_e_runtime():
     assert any('confere logging e memória no runtime' in n for n in nomes)
     assert any('Derruba o projeto de teste do CI' in n for n in nomes)
     assert 'down -v' in texto
+    # O limite de memória do db (384m) tem que ser conferido de fato no
+    # runtime, com o valor em bytes, não só existir no YAML.
+    passo_db = next(s for s in job['steps'] if 'confere logging e memória' in s.get('name', ''))
+    run_db = passo_db.get('run', '')
+    assert '402653184' in run_db and 'HostConfig.Memory' in run_db, run_db
+
+
+def test_ci_job_docker_prova_o_autoheal_no_runtime():
+    job = carregar_ci()['jobs']['docker']
+    passo = next((s for s in job['steps'] if 'autoheal' in s.get('name', '').lower()), None)
+    assert passo, 'falta o step que sobe o autoheal no runtime'
+    run = passo.get('run', '')
+    assert 'up -d autoheal' in run, run
+    assert 'State.Running' in run, run
+    assert 'ReadonlyRootfs' in run, run
+    # Logs do contêiner não podem conter "error" nem "denied".
+    assert 'grep -i' in run and 'error' in run and 'denied' in run, run
