@@ -155,3 +155,88 @@ def test_update_track_time_devolve_conexao_ao_pool(monkeypatch):
     with pytest.raises(Exception, match='boom'):
         asyncio.run(update_track_time(bot_erro, guild_state, channel_state, entry, 0, None, 42))
     pool_release_erro.assert_awaited_once_with(conn_erro)
+
+
+# ---------------------------------------------------------------------------
+# PR 6: lock por canal no update_track_time.
+# ---------------------------------------------------------------------------
+
+
+# O lock está segurado durante a transação no banco (cálculo + banco + memória
+# são um bloco crítico único).
+def test_update_track_time_segura_lock_durante_a_transacao(monkeypatch):
+    entry = make_mvp(1, 'E1')
+    channel_state = make_channel_state(1, [])
+    guild_state = GuildState(id_guild=1)
+    lock_during_tx: list[bool] = []
+
+    async def spy_execute(*args, **kwargs):
+        lock_during_tx.append(channel_state.track_lock.locked())
+        return None
+
+    conn = make_conn()
+    conn.execute = spy_execute
+    bot, _ = make_bot(conn)
+    update_channel_message = AsyncMock()
+    monkeypatch.setattr(channel_service, 'update_channel_message', update_channel_message)
+
+    asyncio.run(update_track_time(bot, guild_state, channel_state, entry, 0, None, 42))
+
+    assert lock_during_tx == [True, True]  # upsert da entry + upsert do log
+    assert channel_state.track_lock.locked() is False  # liberado no fim
+
+
+# A chamada ao Discord (update_channel_message) acontece FORA do lock.
+def test_update_track_time_chama_discord_fora_do_lock(monkeypatch):
+    entry = make_mvp(1, 'E1')
+    channel_state = make_channel_state(1, [])
+    guild_state = GuildState(id_guild=1)
+    bot, _ = make_bot(make_conn())
+
+    async def fake_update_channel_message(bot, cs):
+        assert not cs.track_lock.locked(), 'update_channel_message rodou com o lock segurado'
+
+    monkeypatch.setattr(channel_service, 'update_channel_message', fake_update_channel_message)
+
+    asyncio.run(update_track_time(bot, guild_state, channel_state, entry, 0, None, 42))
+
+
+# Falha de banco: lock liberado, memória intacta e um segundo rastreio depois
+# funciona normalmente.
+def test_update_track_time_erro_libera_lock_e_segundo_rastreio_funciona(monkeypatch):
+    entry = make_mvp(1, 'E1')
+    channel_state = make_channel_state(1, [])
+    guild_state = GuildState(id_guild=1)
+    bot, _ = make_bot(make_conn(execute_side_effect=Exception('boom')))
+    update_channel_message = AsyncMock()
+    monkeypatch.setattr(channel_service, 'update_channel_message', update_channel_message)
+
+    with pytest.raises(Exception, match='boom'):
+        asyncio.run(update_track_time(bot, guild_state, channel_state, entry, 0, None, 42))
+
+    assert channel_state.track_lock.locked() is False
+
+    bot_ok, _ = make_bot(make_conn())
+    asyncio.run(update_track_time(bot_ok, guild_state, channel_state, entry, 0, None, 42))
+    assert [log.entry.id for log in channel_state.entry_logs] == [1]
+
+
+# Canais diferentes não se bloqueiam entre si: lock de um canal segurado não
+# impede o rastreio em outro canal (nada de lock global).
+def test_update_track_time_canais_diferentes_nao_se_bloqueiam(monkeypatch):
+    entry = make_mvp(1, 'E1')
+    canal_1 = make_channel_state(1, [])
+    canal_2 = make_channel_state(1, [])
+    guild_state = GuildState(id_guild=1)
+    bot, _ = make_bot(make_conn())
+    update_channel_message = AsyncMock()
+    monkeypatch.setattr(channel_service, 'update_channel_message', update_channel_message)
+
+    async def bloqueia():
+        async with canal_1.track_lock:
+            # Se o lock fosse global, o rastreio no canal 2 estouraria o timeout.
+            await asyncio.wait_for(update_track_time(bot, guild_state, canal_2, entry, 0, None, 42), timeout=2)
+
+    asyncio.run(bloqueia())
+
+    assert [log.entry.id for log in canal_2.entry_logs] == [1]

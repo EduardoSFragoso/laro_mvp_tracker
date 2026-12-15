@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -28,7 +29,7 @@ import discord
 import pytest
 
 from laro.domain.bot import Bot
-from laro.domain.models import ChannelState, GuildState, Mvp
+from laro.domain.models import ChannelState, EntryLog, GuildState, Mvp
 from laro.domain.track_type import TrackType
 from laro.event.on_guild_available import on_guild_available
 from laro.event.on_guild_join import on_guild_join
@@ -670,3 +671,70 @@ def test_db_ensure_simultaneo_servidor_novo_nao_duplica_nem_levanta_erro(conn, r
 
     assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1
     assert guild_id in bot.guild_states
+
+
+# PASSO 0 (PR 6, premissa): dois rastreios CONCORRENTES no mesmo canal partem
+# do mesmo entry_logs antigo (cálculo antes dos awaits) e o segundo
+# sobrescreve o primeiro em memória — entry_logs diverge do banco. Atrase o
+# pool_acquire para tornar a corrida determinística.
+def test_db_dois_rastreios_concorrentes_mesmo_canal_convergem(conn, run):
+    guild_id = 500
+
+    async def seed():
+        await conn.execute('INSERT INTO guild(id)VALUES($1)', guild_id)
+        # Três logs antigos no banco e na memória (estado inicial igual). A
+        # data vem do Python (como o código de produção usa datetime.now()),
+        # para a ordem do banco (ORDER BY date DESC) ser comparável.
+        for offset, id_mvp in enumerate((1, 2, 3)):
+            await conn.execute(
+                'INSERT INTO mvp_guild_log(id_mvp,id_guild,date,id_user)VALUES($1,$2,$3,$4)',
+                id_mvp,
+                guild_id,
+                datetime.now() - timedelta(minutes=3 - offset),
+                10 + offset,
+            )
+
+    run(seed())
+
+    async def scenario():
+        pool = await asyncpg.create_pool(TEST_DATABASE_URL, min_size=2, max_size=2)
+        try:
+            real_acquire = pool.acquire
+
+            async def slow_acquire():
+                # Torna a corrida determinística: ambas as corrotinas calculam
+                # os logs a partir do MESMO estado antes de qualquer transação.
+                await asyncio.sleep(0.2)
+                return await real_acquire()
+
+            bot = cast(
+                Bot,
+                SimpleNamespace(
+                    mvp_list=[make_mvp(1), make_mvp(2), make_mvp(3), make_mvp(4), make_mvp(5)],
+                    pool_acquire=slow_acquire,
+                    pool_release=pool.release,
+                ),
+            )
+            guild_state = GuildState(id_guild=guild_id)
+            channel_state = make_channel_state(guild_id)
+            for id_mvp, id_user in ((1, 10), (2, 11), (3, 12)):
+                channel_state.entry_logs.append(EntryLog(entry=make_mvp(id_mvp), date=datetime.now(), id_user=id_user))
+            await asyncio.gather(
+                update_track_time(bot, guild_state, channel_state, make_mvp(4), 0, None, 40),
+                update_track_time(bot, guild_state, channel_state, make_mvp(5), 0, None, 50),
+            )
+            return channel_state
+        finally:
+            await pool.close()
+
+    channel_state = run(scenario())
+
+    # Memória e banco precisam ter EXATAMENTE os mesmos 3 logs mais recentes,
+    # na mesma ordem (mais novo para o mais antigo).
+    mem_ids = [log.entry.id for log in channel_state.entry_logs]
+    db_ids = [
+        row['id_mvp']
+        for row in run(conn.fetch('SELECT id_mvp FROM mvp_guild_log WHERE id_guild=$1 ORDER BY date DESC', guild_id))
+    ]
+    assert len(mem_ids) == 3
+    assert mem_ids == db_ids, f'memória {mem_ids} != banco {db_ids}'

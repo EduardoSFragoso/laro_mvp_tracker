@@ -161,39 +161,45 @@ async def update_track_time(
     id_ping_user: int | None = None,
 ) -> str:
     row_sql = channel_state.type.sql_desc
-    date = datetime.now()
-    track_time = date - timedelta(minutes=mins_ago)
-    updated_logs = [x for x in channel_state.entry_logs if x.entry is not entry]
-    updated_logs.insert(0, EntryLog(entry=entry, date=date, id_user=id_user))
-    removed_logs = updated_logs[3:]
-    updated_logs = updated_logs[:3]
-    conn = await bot.pool_acquire()
-    try:
-        async with conn.transaction():
-            upsert_entry_sql = (
-                f'INSERT INTO {row_sql}_guild(id_{row_sql},id_guild,track_time,id_ping_user) VALUES($1,$2,$3,$4) '
-                f'ON CONFLICT (id_{row_sql},id_guild) '
-                'DO UPDATE SET track_time=EXCLUDED.track_time, id_ping_user=EXCLUDED.id_ping_user, notified=FALSE'
-            )
-            await conn.execute(upsert_entry_sql, entry.id, channel_state.id_guild, track_time, id_ping_user)
+    # Lock por canal: dois rastreios simultâneos partem do MESMO estado se o
+    # cálculo dos logs acontecer antes dos awaits; o lock cobre cálculo,
+    # transação e atualização em memória, para memória e banco convergirem.
+    # A chamada ao Discord (update_channel_message) fica FORA do lock.
+    async with channel_state.track_lock:
+        date = datetime.now()
+        track_time = date - timedelta(minutes=mins_ago)
+        updated_logs = [x for x in channel_state.entry_logs if x.entry is not entry]
+        updated_logs.insert(0, EntryLog(entry=entry, date=date, id_user=id_user))
+        removed_logs = updated_logs[3:]
+        updated_logs = updated_logs[:3]
+        conn = await bot.pool_acquire()
+        try:
+            async with conn.transaction():
+                upsert_entry_sql = (
+                    f'INSERT INTO {row_sql}_guild(id_{row_sql},id_guild,track_time,id_ping_user) VALUES($1,$2,$3,$4) '
+                    f'ON CONFLICT (id_{row_sql},id_guild) '
+                    'DO UPDATE SET track_time=EXCLUDED.track_time, id_ping_user=EXCLUDED.id_ping_user, notified=FALSE'
+                )
+                await conn.execute(upsert_entry_sql, entry.id, channel_state.id_guild, track_time, id_ping_user)
 
-            upsert_log_sql = (
-                f'INSERT INTO {row_sql}_guild_log(id_{row_sql},id_guild,date,id_user) VALUES($1,$2,$3,$4) '
-                f'ON CONFLICT (id_{row_sql},id_guild) '
-                'DO UPDATE SET date=EXCLUDED.date, id_user=EXCLUDED.id_user'
-            )
-            await conn.execute(upsert_log_sql, entry.id, channel_state.id_guild, date, id_user)
+                upsert_log_sql = (
+                    f'INSERT INTO {row_sql}_guild_log(id_{row_sql},id_guild,date,id_user) VALUES($1,$2,$3,$4) '
+                    f'ON CONFLICT (id_{row_sql},id_guild) '
+                    'DO UPDATE SET date=EXCLUDED.date, id_user=EXCLUDED.id_user'
+                )
+                await conn.execute(upsert_log_sql, entry.id, channel_state.id_guild, date, id_user)
 
-            for removed_log in removed_logs:
-                del_sql = f'DELETE FROM {row_sql}_guild_log WHERE id_{row_sql}=$1 AND id_guild=$2'
-                await conn.execute(del_sql, removed_log.entry.id, channel_state.id_guild)
-    finally:
-        await bot.pool_release(conn)
+                for removed_log in removed_logs:
+                    del_sql = f'DELETE FROM {row_sql}_guild_log WHERE id_{row_sql}=$1 AND id_guild=$2'
+                    await conn.execute(del_sql, removed_log.entry.id, channel_state.id_guild)
+        finally:
+            await bot.pool_release(conn)
 
-    channel_state.entry_logs.clear()
-    channel_state.entry_logs.extend(updated_logs)
-    entry_state = track_util.track_entry(channel_state, entry, track_time, custom=guild_state.custom)
-    entry_state.id_ping_user = id_ping_user
+        channel_state.entry_logs.clear()
+        channel_state.entry_logs.extend(updated_logs)
+        entry_state = track_util.track_entry(channel_state, entry, track_time, custom=guild_state.custom)
+        entry_state.id_ping_user = id_ping_user
+
     from laro.service import channel_service
 
     await channel_service.update_channel_message(bot, channel_state)
