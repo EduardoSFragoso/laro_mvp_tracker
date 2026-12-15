@@ -6,7 +6,7 @@ from laro.domain.bot import Bot
 from laro.domain.models import ChannelState, Mvp
 from laro.domain.track_type import TrackType
 from laro.util.coroutine_util import run_coro
-from laro.util.interaction_util import is_confirmation_owner_admin
+from laro.util.interaction_util import is_confirmation_owner_admin, is_track_requester
 
 
 class SetChannelView(discord.ui.View):
@@ -44,9 +44,24 @@ class SetChannelNoButton(discord.ui.Button):
 
 
 class TrackView(discord.ui.View):
-    def __init__(self, *, timeout=180, bot: Bot, opts: list[Mvp], mins_ago: int, user_time: str | None):
+    def __init__(
+        self,
+        *,
+        timeout=180,
+        bot: Bot,
+        opts: list[Mvp],
+        mins_ago: int,
+        user_time: str | None,
+        requester_id: int,
+    ):
         super().__init__(timeout=timeout)
+        self.requester_id = requester_id
         self.add_item(TrackSelect(bot=bot, opts=opts, mins_ago=mins_ago, user_time=user_time))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # Só quem enviou o !track escolhe no select; o clique de outra pessoa
+        # é ignorado (mensagem efêmera) e não rastreia em nome de quem pediu.
+        return await is_track_requester(interaction, self.requester_id)
 
 
 class TrackSelect(discord.ui.Select):

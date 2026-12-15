@@ -15,3 +15,16 @@ async def is_confirmation_owner_admin(interaction: discord.Interaction, requeste
         ephemeral=True,
     )
     return False
+
+
+async def is_track_requester(interaction: discord.Interaction, requester_id: int) -> bool:
+    """Allow only whoever sent the !track command to use the track select.
+
+    Qualquer outra pessoa do canal recebe mensagem efêmera e o clique é
+    ignorado (não rastreia em nome de quem pediu).
+    """
+    if interaction.user.id == requester_id:
+        return True
+
+    await interaction.response.send_message('Apenas quem usou o comando pode escolher.', ephemeral=True)
+    return False
