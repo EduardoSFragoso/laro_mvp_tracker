@@ -157,3 +157,42 @@ def test_usuarios_diferentes_no_mesmo_canal_nao_se_bloqueiam(monkeypatch, _coold
     asyncio.run(on_message(bot, make_track_message(43, '!track mola')))
 
     assert track_by_message.await_count == 2
+
+
+# O cooldown NÃO se aplica ao clique no select (a seleção completa um comando
+# já aceito): mesmo com a janela do usuário consumida pelo !track, o select
+# do autor chama update_track_time normalmente.
+def test_select_nao_passa_pelo_cooldown(monkeypatch, _cooldown_controlado):
+    from laro.domain.models import Mvp
+    from laro.ui.channel_views import TrackSelect
+
+    bot, _guild_state = make_bot_for_dispatch()
+    monkeypatch.setattr(channel_service, 'validate_channel', lambda bot, channel: None)
+    track_by_message = AsyncMock()
+    monkeypatch.setattr(channel_service, 'track_by_message', track_by_message)
+    update_track_time = AsyncMock(return_value='ok')
+    monkeypatch.setattr(channel_service, 'update_track_time', update_track_time)
+
+    # O !track consome a janela de (7, 42).
+    asyncio.run(on_message(bot, make_track_message(42, '!track mola')))
+    track_by_message.assert_awaited_once()
+
+    # O clique no select do mesmo usuário NÃO é bloqueado pelo cooldown.
+    mvp = Mvp(id=1, name='Mola', map='moc_pryd06', t1=60, t2=70)
+    select = TrackSelect(bot=bot, opts=[mvp], mins_ago=0, user_time=None)
+    monkeypatch.setattr(TrackSelect, 'values', property(lambda self: ['1']))
+    edit_message = AsyncMock()
+    interaction = cast(
+        discord.Interaction,
+        SimpleNamespace(
+            guild_id=7,
+            channel_id=5,
+            user=SimpleNamespace(id=42),
+            response=SimpleNamespace(edit_message=edit_message),
+        ),
+    )
+
+    asyncio.run(select.callback(interaction))
+
+    update_track_time.assert_awaited_once()
+    edit_message.assert_awaited_once()
