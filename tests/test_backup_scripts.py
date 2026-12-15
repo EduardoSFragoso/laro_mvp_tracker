@@ -141,11 +141,17 @@ class Fakes:
         )
 
 
-def verificar_falha(fakes: Fakes, resultado: subprocess.CompletedProcess, esperado_put: bool = False) -> None:
-    """Contrato comum de toda falha: exit != 0, nenhum .sql.gz novo, ping /fail,
+def verificar_falha(
+    fakes: Fakes,
+    resultado: subprocess.CompletedProcess,
+    esperado_put: bool = False,
+    dumps_antes: list[str] | None = None,
+) -> None:
+    """Contrato comum de toda falha: exit != 0, nenhum .sql.gz NOVO, ping /fail,
     nenhum ping de sucesso e (salvo falha de upload) nenhum PUT."""
     assert resultado.returncode != 0, f'saída: {resultado.stdout} {resultado.stderr}'
-    assert fakes.dumps_no_diretorio() == [], f'dumps deixados: {fakes.dumps_no_diretorio()}'
+    restantes = fakes.dumps_no_diretorio()
+    assert restantes == (dumps_antes or []), f'dumps deixados: {restantes}'
     assert fakes.pings_sucesso() == [], 'ping de sucesso não deveria ter ocorrido'
     assert fakes.pings_falha() != [], 'ping /fail deveria ter sido tentado'
     if esperado_put:
@@ -240,16 +246,36 @@ def test_docker_com_erro_pipefail_nao_deixa_dump_parcial(tmp_path):
     resultado = fakes.rodar_backup()
 
     verificar_falha(fakes, resultado)
+    # NADA pode sobrar no diretório: nem .sql.gz, nem o temporário .dump_tmp.
+    assert list(fakes.backup_dir.iterdir()) == [], list(fakes.backup_dir.iterdir())
 
 
-def test_upload_falhando_faz_put_tenta_fail_e_nao_pinga_sucesso(tmp_path):
-    dump_arquivo = tmp_path / 'dump_ok2.sql'
-    dump_arquivo.write_text(dump_bom(), encoding='utf-8')
-    fakes = Fakes(tmp_path / 'c5', dump=dump_arquivo, curl_falha=True)
+def test_dump_pequeno_mas_valido_nao_sobe_menor_que_minimo(tmp_path):
+    # Válido (linha final e tabelas), porém menor que 1024 bytes descompactado:
+    # só a checagem de tamanho pode pegá-lo.
+    dump_arquivo = tmp_path / 'pequeno.sql'
+    dump_arquivo.write_text(dump_sem_enchimento(), encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c6', dump=dump_arquivo)
 
     resultado = fakes.rodar_backup()
 
-    verificar_falha(fakes, resultado, esperado_put=True)
+    verificar_falha(fakes, resultado)
+
+
+def test_upload_falhando_preserva_dumps_antigos_da_rotacao(tmp_path):
+    dump_arquivo = tmp_path / 'dump_ok2.sql'
+    dump_arquivo.write_text(dump_bom(), encoding='utf-8')
+    fakes = Fakes(tmp_path / 'c5', dump=dump_arquivo, curl_falha=True)
+    # Dump antigo (> 7 dias): a rotação só pode rodar DEPOIS do upload ok.
+    antigo = fakes.backup_dir / '20260101_000000.sql.gz'
+    antigo.write_bytes(b'x')
+    antigo.touch()
+    os.utime(antigo, (1_000_000_000, 1_000_000_000))
+
+    resultado = fakes.rodar_backup()
+
+    verificar_falha(fakes, resultado, esperado_put=True, dumps_antes=['20260101_000000.sql.gz'])
+    assert antigo.exists(), 'rotação rodou antes do upload bem-sucedido'
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +286,66 @@ def test_upload_falhando_faz_put_tenta_fail_e_nao_pinga_sucesso(tmp_path):
 def test_script_de_backup_nao_tem_nenhuma_url():
     texto = (RAIZ / 'scripts' / 'backup_laro.sh').read_text(encoding='utf-8')
     assert 'http://' not in texto and 'https://' not in texto
+
+
+def test_script_de_backup_valida_o_gzip_antes_do_upload():
+    # gzip -t é a validação de integridade do stream; tem que vir ANTES do PUT.
+    texto = (RAIZ / 'scripts' / 'backup_laro.sh').read_text(encoding='utf-8')
+    assert 'gzip -t' in texto
+    assert texto.index('gzip -t') < texto.index('-X PUT')
+
+
+def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
+    # O trap do restore_test.sh tem que remover o contêiner mesmo quando o
+    # docker run falha (Ctrl-C incluído): o docker falso registra as chamadas
+    # e falha apenas no `run`.
+    base = RAIZ / 'tests' / '.tmp_restore_trap'
+    bin_dir = base / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    log = base / 'fakes.log'
+    fake = bin_dir / 'docker'
+    fake.write_text(
+        '#!/bin/bash\n'
+        f'echo "docker $*" >> "{log.as_posix()}"\n'
+        'case "$1" in run) exit 1 ;; esac\n'
+        'exit 0\n',
+        encoding='utf-8',
+        newline='\n',
+    )
+    fake.chmod(0o755)
+    # Projeto mínimo: COMPOSE_FILE com imagem do db + sql/laro.sql ao lado.
+    proj = base / 'proj'
+    proj.mkdir(exist_ok=True)
+    (proj / 'docker-compose.yml').write_text(
+        'services:\n  db:\n    image: postgres:16\n', encoding='utf-8', newline='\n'
+    )
+    sql = proj / 'sql'
+    sql.mkdir(exist_ok=True)
+    (sql / 'laro.sql').write_text('CREATE TABLE mvp (id bigint);\n', encoding='utf-8', newline='\n')
+    backup = base / 'backup'
+    backup.mkdir(exist_ok=True)
+    (backup / '20260101_000000.sql.gz').write_bytes(b'x')
+
+    try:
+        env = os.environ.copy()
+        env['PATH'] = f'{bin_dir}{os.pathsep}{env["PATH"]}'
+        env['BACKUP_DIR'] = str(backup)
+        env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
+        resultado = subprocess.run(
+            [BASH, str(RAIZ / 'scripts' / 'restore_test.sh')],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        chamadas = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+    assert resultado.returncode != 0, resultado.stdout
+    assert any('run' in c for c in chamadas), chamadas
+    # O trap limpou o contêiner mesmo com o run falhando.
+    assert any('rm' in c and 'laro-restore-test-' in c for c in chamadas), chamadas
 
 
 def test_script_de_restore_nao_tem_nenhuma_url():
