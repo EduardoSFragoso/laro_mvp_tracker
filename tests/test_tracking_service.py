@@ -221,22 +221,52 @@ def test_update_track_time_erro_libera_lock_e_segundo_rastreio_funciona(monkeypa
     assert [log.entry.id for log in channel_state.entry_logs] == [1]
 
 
-# Canais diferentes não se bloqueiam entre si: lock de um canal segurado não
-# impede o rastreio em outro canal (nada de lock global).
+# Canais diferentes não se bloqueiam entre si: com o update_track_time do
+# canal A PRESO dentro da transação (conn que espera um Event), o do canal B
+# COMPLETA enquanto o de A ainda está preso — nada de lock global.
 def test_update_track_time_canais_diferentes_nao_se_bloqueiam(monkeypatch):
     entry = make_mvp(1, 'E1')
-    canal_1 = make_channel_state(1, [])
-    canal_2 = make_channel_state(1, [])
+    canal_a = make_channel_state(1, [])
+    canal_b = make_channel_state(1, [])
     guild_state = GuildState(id_guild=1)
-    bot, _ = make_bot(make_conn())
     update_channel_message = AsyncMock()
     monkeypatch.setattr(channel_service, 'update_channel_message', update_channel_message)
+    conn_normal = make_conn()
 
-    async def bloqueia():
-        async with canal_1.track_lock:
-            # Se o lock fosse global, o rastreio no canal 2 estouraria o timeout.
-            await asyncio.wait_for(update_track_time(bot, guild_state, canal_2, entry, 0, None, 42), timeout=2)
+    async def scenario():
+        transacao_a_comecou = asyncio.Event()
+        liberar_a = asyncio.Event()
 
-    asyncio.run(bloqueia())
+        class ConnPreso:
+            """Conn do canal A: a transação entra e fica presa num Event."""
 
-    assert [log.entry.id for log in canal_2.entry_logs] == [1]
+            def transaction(self):
+                return self
+
+            async def __aenter__(self):
+                transacao_a_comecou.set()  # lock do canal A já está segurado
+                await liberar_a.wait()
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, *args, **kwargs):
+                return None
+
+        bot_a = make_bot(ConnPreso())[0]
+        bot_b = make_bot(conn_normal)[0]
+
+        # Canal A: preso dentro da transação (e, portanto, segurando o track_lock dele).
+        task_a = asyncio.create_task(update_track_time(bot_a, guild_state, canal_a, entry, 0, None, 42))
+        await transacao_a_comecou.wait()
+
+        # Canal B COMPLETA (timeout de 2s) enquanto o A ainda está preso:
+        # um lock global (no lugar ou além do por canal) estouraria o timeout.
+        await asyncio.wait_for(update_track_time(bot_b, guild_state, canal_b, entry, 0, None, 43), timeout=2)
+
+        liberar_a.set()
+        await asyncio.wait_for(task_a, timeout=2)
+
+    asyncio.run(scenario())
+
+    assert [log.entry.id for log in canal_b.entry_logs] == [1]
