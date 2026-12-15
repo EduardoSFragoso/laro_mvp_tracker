@@ -97,7 +97,13 @@ fi
 
 # mvp precisa ter linhas (o seed do schema carrega 64 MVPs); as demais podem ter 0.
 LINHAS_MVP=$(PSQL 'SELECT count(*) FROM mvp')
-if [ "$LINHAS_MVP" -eq 0 ] 2> /dev/null; then
+# A contagem tem que ser um inteiro: saída vazia, erro do psql ou texto
+# qualquer indicam restore duvidoso — não seguir com RESTORE_OK.
+if ! printf '%s' "$LINHAS_MVP" | grep -Eq '^[0-9]+$'; then
+  echo "RESTORE_FAIL: contagem de mvp inválida ('$LINHAS_MVP')" >&2
+  exit 1
+fi
+if [ "$LINHAS_MVP" -eq 0 ]; then
   echo 'RESTORE_FAIL: tabela mvp restaurada sem nenhuma linha' >&2
   exit 1
 fi

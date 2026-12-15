@@ -163,6 +163,8 @@ O script que antes vivia só na VM (`~/backup_laro.sh`) agora é versionado: `sc
 
 **Ensaio de restauração**: `scripts/restore_test.sh` (na VM ou em qualquer máquina com Docker) — restaura o dump mais recente de `~/backup_laro/` num contêiner Postgres descartável (`laro-restore-test-<pid>`, `--rm`, sem volume nomeado, sem portas) e confere schema + linhas de `mvp`; imprime `RESTORE_OK` ou `RESTORE_FAIL`. Periodicidade sugerida: **mensal** (e após qualquer mudança de schema). A CI roda o par backup+restore de ponta a ponta a cada push (job `docker`).
 
+**Atenção à rotação**: a limpeza local do script apaga **qualquer** `*.sql.gz` com mais de 7 dias dentro de `~/backup_laro/` — inclusive dumps manuais (ex.: `pre_deploy_*.sql.gz` guardados ali). Dump manual que precise durar mais: guarde em outro diretório (ex.: `~/backup_laro/manual/`), não no diretório de rotação.
+
 **Console OCI (HIPÓTESE — confirmar na documentação atual e no console antes de executar)**:
 - Ativar **Object Versioning** no bucket `laro-db-backups` (console → bucket → *Versioning*: doc https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/versioning.htm).
 - Criar regra de **ciclo de vida** que apaga versões anteriores após 30 dias (doc https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/lifecyclemanagement.htm). Alerta: regras de ciclo de vida exigem uma **policy de IAM** para o serviço Object Storage gerenciar objetos (doc https://docs.oracle.com/en-us/iaas/Content/Identity/Concepts/objectstoragepolicytopics.htm) — sem ela a regra pode não executar.
