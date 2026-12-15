@@ -188,12 +188,15 @@ def test_dependabot_cobre_docker_compose():
 def test_dependabot_ignore_major_do_postgres_no_docker_compose():
     updates = carregar_dependabot()['updates']
     compose = next(u for u in updates if u['package-ecosystem'] == 'docker-compose')
-    ignores = compose.get('ignore', [])
-    assert any(
-        i.get('dependency-name') == 'postgres'
-        and 'version-update:semver-major' in i.get('update-types', [])
-        for i in ignores
-    ), 'falta o ignore de major do postgres no ecossistema docker-compose'
+    # Forma escrita para ser estável para o formatador (CRLF x LF): split
+    # fixado pelo magic trailing comma, sem linha que o ruff queira juntar.
+    regra_postgres = next(
+        (r for r in compose.get('ignore', []) if r.get('dependency-name') == 'postgres'),
+        {},
+    )
+    assert 'version-update:semver-major' in regra_postgres.get('update-types', []), (
+        'falta o ignore de major do postgres no ecossistema docker-compose'
+    )
 
 
 # ---------------------------------------------------------------------------
