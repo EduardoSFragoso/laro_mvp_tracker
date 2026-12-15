@@ -290,9 +290,11 @@ def test_script_de_backup_nao_tem_nenhuma_url():
 
 def test_script_de_backup_valida_o_gzip_antes_do_upload():
     # gzip -t é a validação de integridade do stream; tem que vir ANTES do PUT.
+    # (o padrão inclui o "if !": um comentário não conta como validação)
     texto = (RAIZ / 'scripts' / 'backup_laro.sh').read_text(encoding='utf-8')
-    assert 'gzip -t' in texto
-    assert texto.index('gzip -t') < texto.index('-X PUT')
+    pos_gzip_t = texto.find('if ! gzip -t "$TMP"')
+    assert pos_gzip_t != -1, 'script não valida o dump com gzip -t'
+    assert pos_gzip_t < texto.find('-X PUT'), 'gzip -t precisa vir antes do upload'
 
 
 def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
@@ -344,8 +346,9 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
 
     assert resultado.returncode != 0, resultado.stdout
     assert any('run' in c for c in chamadas), chamadas
-    # O trap limpou o contêiner mesmo com o run falhando.
-    assert any('rm' in c and 'laro-restore-test-' in c for c in chamadas), chamadas
+    # O trap limpou o contêiner mesmo com o run falhando (chamada explícita
+    # `docker rm -f`; a linha do run contém "--rm" e não conta).
+    assert any(c.startswith('docker rm -f') for c in chamadas), chamadas
 
 
 def test_script_de_restore_nao_tem_nenhuma_url():
@@ -383,10 +386,13 @@ def test_git_check_ignore_protege_dumps_e_nao_o_sql():
     assert sorted(resultado.stdout.split()) == sorted(ignorados)
 
     resultado = subprocess.run(
-        ['git', 'check-ignore', 'sql/laro.sql', 'sql/seed_mvp_latam.sql'],
+        ['git', 'check-ignore', '--no-index', 'sql/laro.sql', 'sql/seed_mvp_latam.sql'],
         cwd=RAIZ,
         capture_output=True,
         text=True,
         timeout=30,
     )
+    # --no-index: avalia os padrões mesmo para arquivos rastreados (o git
+    # nunca ignora um arquivo trackeado, o que mascararia uma regra que
+    # alcance sql/). Com --no-index, qualquer regra sobre sql/ aparece.
     assert resultado.returncode == 1, f'sql/ não pode ser ignorado: {resultado.stdout}'
