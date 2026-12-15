@@ -29,3 +29,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Imagens do docker-compose.yml (suporte GA desde fev/2025; entende
+  # imagens fixadas por digest)
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
