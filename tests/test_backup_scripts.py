@@ -41,6 +41,12 @@ def achar_bash() -> str | None:
 
 BASH = achar_bash()
 
+
+def _bash() -> str:
+    assert BASH is not None, 'bash indisponível'
+    return BASH
+
+
 pytestmark = pytest.mark.skipif(
     BASH is None,
     reason='bash não disponível neste ambiente — testes de shell pulados',
@@ -57,11 +63,7 @@ def dump_bom() -> str:
 
 
 def dump_sem_enchimento() -> str:
-    return (
-        'CREATE TABLE public.mvp ();\n'
-        'CREATE TABLE public.guild ();\n'
-        'PostgreSQL database dump complete\n'
-    )
+    return 'CREATE TABLE public.mvp ();\nCREATE TABLE public.guild ();\nPostgreSQL database dump complete\n'
 
 
 PAR_URL = 'https://par.exemplo/objecto?par=escrita'
@@ -89,18 +91,12 @@ class Fakes:
         gato = f'cat "{dump.as_posix()}"' if dump else 'true'
         script_fake(
             'docker',
-            '#!/bin/bash\n'
-            f'echo "docker $*" >> "{self.log.as_posix()}"\n'
-            f'{falha_docker}'
-            f'{gato}\n',
+            f'#!/bin/bash\necho "docker $*" >> "{self.log.as_posix()}"\n{falha_docker}{gato}\n',
         )
         # curl registra a operação completa e pode falhar (exit 22 = HTTP >= 400).
         script_fake(
             'curl',
-            '#!/bin/bash\n'
-            f'echo "curl $*" >> "{self.log.as_posix()}"\n'
-            f'{falha_curl}'
-            'exit 0\n',
+            f'#!/bin/bash\necho "curl $*" >> "{self.log.as_posix()}"\n{falha_curl}exit 0\n',
         )
 
         self.par_file = tmp_path / 'par_url'
@@ -133,7 +129,7 @@ class Fakes:
 
     def rodar_backup(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [BASH, str(RAIZ / 'scripts' / 'backup_laro.sh')],
+            [_bash(), str(RAIZ / 'scripts' / 'backup_laro.sh')],
             env=self.env(),
             capture_output=True,
             text=True,
@@ -161,7 +157,6 @@ def verificar_falha(
 
 
 def test_caminho_feliz_dump_valido_umask_e_rotacao(tmp_path):
-    fakes = Fakes(tmp_path, dump=None)
     # Dump válido é gerado pelo docker fake na hora (via FAKE não: conteúdo embutido).
     dump_arquivo = tmp_path / 'dump_ok.sql'
     dump_arquivo.write_text(dump_bom(), encoding='utf-8', newline='\n')
@@ -228,9 +223,7 @@ def test_dump_truncado_sem_linha_final_nao_sobe(tmp_path):
 
 
 def test_dump_sem_as_tabelas_nao_sobe(tmp_path):
-    sem_tabelas = '\n'.join(
-        [f'-- linha {i}' for i in range(120)] + ['PostgreSQL database dump complete']
-    )
+    sem_tabelas = '\n'.join([f'-- linha {i}' for i in range(120)] + ['PostgreSQL database dump complete'])
     dump_sem = tmp_path / 'sem.sql'
     dump_sem.write_text(sem_tabelas + '\n', encoding='utf-8')
     fakes = Fakes(tmp_path / 'c3', dump=dump_sem)
@@ -307,10 +300,7 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
     log = base / 'fakes.log'
     fake = bin_dir / 'docker'
     fake.write_text(
-        '#!/bin/bash\n'
-        f'echo "docker $*" >> "{log.as_posix()}"\n'
-        'case "$1" in run) exit 1 ;; esac\n'
-        'exit 0\n',
+        f'#!/bin/bash\necho "docker $*" >> "{log.as_posix()}"\ncase "$1" in run) exit 1 ;; esac\nexit 0\n',
         encoding='utf-8',
         newline='\n',
     )
@@ -334,7 +324,7 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
         env['BACKUP_DIR'] = str(backup)
         env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
         resultado = subprocess.run(
-            [BASH, str(RAIZ / 'scripts' / 'restore_test.sh')],
+            [_bash(), str(RAIZ / 'scripts' / 'restore_test.sh')],
             env=env,
             capture_output=True,
             text=True,
@@ -359,7 +349,7 @@ def test_script_de_restore_nao_tem_nenhuma_url():
 def test_sintaxe_bash_de_ambos_os_scripts():
     for script in ('backup_laro.sh', 'restore_test.sh'):
         resultado = subprocess.run(
-            [BASH, '-n', str(RAIZ / 'scripts' / script)],
+            [_bash(), '-n', str(RAIZ / 'scripts' / script)],
             capture_output=True,
             text=True,
             timeout=30,
