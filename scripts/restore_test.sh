@@ -51,6 +51,7 @@ cleanup() {
   if [ -n "$CONTAINER" ]; then
     docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
   fi
+  rm -f "${LOGS_TMP:-}" 2> /dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -64,24 +65,33 @@ docker run -d --name "$NOME" --rm \
   -e POSTGRES_HOST_AUTH_METHOD=trust \
   "$IMAGEM" > /dev/null
 
+# Espera configurável para os testes (padrão 30s).
+ESPERA="${RESTORE_WAIT_SECS:-30}"
+LOGS_TMP="$(mktemp)"
 PRONTO=0
-for _ in $(seq 1 30); do
-  # pg_isready sozinho é fraco: durante o initdb, o servidor TEMPORÁRIO
-  # também responde (e depois é encerrado pelo próprio initdb — "FATAL:
-  # terminating connection due to administrator command"). Só considerar
-  # pronto quando os logs do entrypoint mostrarem o servidor FINAL aceitando
-  # conexões. grep -c (não -q): consome toda a entrada, sem SIGPIPE no
-  # docker logs sob pipefail.
-  LOGS=$(docker logs "$NOME" 2>&1)
-  if docker exec "$NOME" pg_isready -U postgres -d restore_teste > /dev/null 2>&1 \
-    && [ "$(printf '%s' "$LOGS" | grep -c 'database system is ready to accept connections')" -ge 1 ]; then
+for _ in $(seq 1 "$ESPERA"); do
+  # O entrypoint do postgres imprime "database system is ready to accept
+  # connections" DUAS vezes: para o servidor TEMPORÁRIO do initdb (que é
+  # encerrado pelo próprio initdb) e para o servidor FINAL. pg_isready
+  # sozinho, ou contar -ge 1 em todos os logs, aceita o servidor temporário
+  # e o restore falha. Exigir: linha "PostgreSQL init process complete" e,
+  # DEPOIS dela, uma mensagem de pronto. Logs vão para arquivo (sem
+  # `grep -q` em pipeline sob pipefail).
+  docker logs "$NOME" > "$LOGS_TMP" 2>&1 || true
+  PRONTOS_DEPOIS=$(awk '
+    /PostgreSQL init process complete; ready for start up\./ {f = 1; next}
+    f && /database system is ready to accept connections/ {c++}
+    END {print c + 0}
+  ' "$LOGS_TMP")
+  if [ "$PRONTOS_DEPOIS" -ge 1 ] \
+    && docker exec "$NOME" pg_isready -U postgres -d restore_teste > /dev/null 2>&1; then
     PRONTO=1
     break
   fi
   sleep 1
 done
 if [ "$PRONTO" != 1 ]; then
-  echo 'RESTORE_FAIL: postgres de teste não ficou pronto em 30s' >&2
+  echo "RESTORE_FAIL: postgres de teste não ficou pronto em ${ESPERA}s" >&2
   exit 1
 fi
 

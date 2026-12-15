@@ -111,7 +111,12 @@ class Fakes:
         gato = f'cat "{dump.as_posix()}"' if dump else 'true'
         script_fake(
             'docker',
-            f'#!/bin/bash\necho "docker $*" >> "{self.log.as_posix()}"\n{falha_docker}{gato}\n',
+            '#!/bin/bash\n'
+            f'echo "docker $*" >> "{self.log.as_posix()}"\n'
+            # Consome stdin no exec -i: sem isso o gzip do pipeline do
+            # restore pode levar SIGPIPE sob pipefail (intermitência).
+            'case "$*" in *"-i"*) cat > /dev/null ;; esac\n'
+            f'{falha_docker}{gato}\n',
         )
         # curl registra a operação completa e pode falhar (exit 22 = HTTP >= 400).
         script_fake(
@@ -455,23 +460,37 @@ def test_restore_test_limpa_o_container_mesmo_quando_o_docker_falha():
     assert any(c.startswith('docker rm -f') for c in chamadas), chamadas
 
 
-def test_restore_test_contagem_de_mvp_nao_numerica_falha(tmp_path):
-    # psql devolveu texto não numérico no count(*) de mvp (erro/lixo):
-    # o ensaio tem que falhar com "contagem de mvp inválida", nunca OK.
-    base = tmp_path / 'restore_contagem'
+# Cenários de logs do entrypoint do postgres (conferidos em contêiner real):
+# a mensagem de pronto aparece DUAS vezes — servidor TEMPORÁRIO do initdb e
+# servidor FINAL (após "PostgreSQL init process complete").
+LOGS_SO_TEMPORARIO = '2026-12-15 22:39:44.122 UTC [49] LOG:  database system is ready to accept connections\n'
+LOGS_COMPLETOS = (
+    '2026-12-15 22:39:44.122 UTC [49] LOG:  database system is ready to accept connections\n'
+    '2026-12-15 22:39:44.300 UTC [47] LOG:  checkpoint starting: time\n'
+    'PostgreSQL init process complete; ready for start up.\n'
+    '2026-12-15 22:39:44.439 UTC [1] LOG:  database system is ready to accept connections\n'
+)
+
+
+def _ambiente_restore_com_logs(tmp_path: Path, logs: str, contagem: str) -> tuple[dict, Path]:
+    """Docker falso com saída de `logs` controlada (cenário do entrypoint) e
+    contagem de mvp configurável. Consome stdin no exec -i (sem isso o gzip
+    do pipeline do restore pode levar SIGPIPE sob pipefail — intermitência).
+    Retorna (env, log)."""
+    base = tmp_path / 'restore_logs'
     bin_dir = base / 'bin'
     bin_dir.mkdir(parents=True)
     log = base / 'fakes.log'
+    (base / 'logs.txt').write_text(logs, encoding='utf-8', newline='\n')
     fake = bin_dir / 'docker'
     fake.write_text(
         '#!/bin/bash\n'
         f'echo "docker $*" >> "{log.as_posix()}"\n'
-        'case "$1" in\n'
-        '  logs) echo "database system is ready to accept connections" ;;\n'
-        'esac\n'
+        'case "$*" in *"-i"*) cat > /dev/null ;; esac\n'
+        'case "$1" in logs) cat "$RESTORE_LOGS_FILE" ;; esac\n'
         'case "$*" in\n'
         '  *pg_tables*) echo "mvp" ;;\n'
-        '  *count*FROM*mvp*) echo "muito" ;;\n'
+        f'  *count*FROM*mvp*) echo "{contagem}" ;;\n'
         'esac\n'
         'exit 0\n',
         encoding='utf-8',
@@ -488,27 +507,65 @@ def test_restore_test_contagem_de_mvp_nao_numerica_falha(tmp_path):
     (sql / 'laro.sql').write_text('CREATE TABLE mvp (id bigint);\n', encoding='utf-8', newline='\n')
     backup = base / 'backup'
     backup.mkdir()
-    # Dump .sql.gz de verdade (o gzip -dc do script precisa conseguir lê-lo):
-    # conteúdo irrelevantes — o docker falso "restaura" sem consumir nada.
+    # Dump .sql.gz de verdade (o gzip -dc do script precisa conseguir lê-lo);
+    # o conteúdo em si é irrelevante — o docker falso "restaura" sem consumir.
     import gzip
 
     (backup / '20260101_000000.sql.gz').write_bytes(gzip.compress(b'-- dump de teste\n'))
-
     env = os.environ.copy()
     env['PATH'] = f'{bin_dir}{os.pathsep}{env["PATH"]}'
     env['BACKUP_DIR'] = str(backup)
     env['COMPOSE_FILE'] = str(proj / 'docker-compose.yml')
-    resultado = subprocess.run(
+    env['RESTORE_LOGS_FILE'] = str(base / 'logs.txt')
+    env['RESTORE_WAIT_SECS'] = '2'  # mantém os testes rápidos
+    return env, log
+
+
+def _rodar_restore(env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run(
         [_bash(), str(RAIZ / 'scripts' / 'restore_test.sh')],
         env=env,
         capture_output=True,
         text=True,
         encoding='utf-8',  # mensagens do script têm acentos; default do Windows é cp1252
-        timeout=60,
+        timeout=120,
     )
 
-    assert resultado.returncode != 0, resultado.stdout
+
+def test_restore_nao_segue_com_so_o_servidor_temporario(tmp_path):
+    # Só a mensagem de pronto do servidor TEMPORÁRIO (antes do "init process
+    # complete"): pg_isready responderia, mas o servidor é derrubado pelo
+    # próprio initdb — o ensaio NÃO pode seguir.
+    env, _ = _ambiente_restore_com_logs(tmp_path, LOGS_SO_TEMPORARIO, contagem='1')
+
+    resultado = _rodar_restore(env)
+
     saida = resultado.stdout + resultado.stderr
+    assert resultado.returncode != 0, saida
+    assert 'não ficou pronto' in saida, saida
+    assert 'RESTORE_OK' not in saida
+
+
+def test_restore_com_servidor_final_segue_e_imprime_ok(tmp_path):
+    # init complete seguido de "ready" (cenário real conferido): segue e OK.
+    env, _ = _ambiente_restore_com_logs(tmp_path, LOGS_COMPLETOS, contagem='1')
+
+    resultado = _rodar_restore(env)
+
+    saida = resultado.stdout + resultado.stderr
+    assert resultado.returncode == 0, saida
+    assert 'RESTORE_OK' in saida
+
+
+def test_restore_test_contagem_de_mvp_nao_numerica_falha(tmp_path):
+    # psql devolveu texto não numérico no count(*) de mvp (erro/lixo):
+    # o ensaio tem que falhar com "contagem de mvp inválida", nunca OK.
+    env, _ = _ambiente_restore_com_logs(tmp_path, LOGS_COMPLETOS, contagem='muito')
+
+    resultado = _rodar_restore(env)
+
+    saida = resultado.stdout + resultado.stderr
+    assert resultado.returncode != 0, saida
     assert 'RESTORE_FAIL' in saida
     assert 'contagem de mvp inválida' in saida
     assert 'RESTORE_OK' not in saida
