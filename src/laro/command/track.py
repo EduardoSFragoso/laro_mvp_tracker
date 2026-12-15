@@ -4,10 +4,17 @@ import discord
 
 from laro.domain.bot import Bot
 from laro.service import channel_service
+from laro.util import cooldown_util
 from laro.util.coroutine_util import run_coro
 
 
 async def track_core(bot: Bot, message: discord.Message, mvp: str, user_time: str | None, solo: bool = False) -> None:
+    # Cooldown por (servidor, usuário): ponto ÚNICO de entrada do !track.
+    # Dentro da janela: não executa nada e reage com ⏳ (sem texto, sem banco).
+    # Não se aplica a DM (sem guild) nem ao select/modal (outra entrada).
+    if message.guild is not None and not cooldown_util.track_cooldown.check((message.guild.id, message.author.id)):
+        await run_coro(message.add_reaction('⏳'))
+        return
     validate_msg = channel_service.validate_channel(bot, message.channel)
     if validate_msg is not None:
         await run_coro(message.channel.send(validate_msg))
