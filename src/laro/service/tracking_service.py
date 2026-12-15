@@ -117,7 +117,11 @@ async def _dispatch_track(
         await run_coro(sender.send(bot_reply_msg))
     else:
         msg = _multiple_matches_msg(track_type, mvp, user_time)
-        await run_coro(sender.send(msg, view=TrackView(bot=bot, opts=results, mins_ago=mins_ago, user_time=user_time)))
+        await run_coro(
+            sender.send(
+                msg, view=TrackView(bot=bot, opts=results, mins_ago=mins_ago, user_time=user_time, requester_id=id_user)
+            )
+        )
 
 
 def _multiple_matches_msg(track_type: TrackType, query: str, user_time: str | None) -> str:
