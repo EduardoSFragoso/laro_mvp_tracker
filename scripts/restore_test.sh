@@ -66,7 +66,15 @@ docker run -d --name "$NOME" --rm \
 
 PRONTO=0
 for _ in $(seq 1 30); do
-  if docker exec "$NOME" pg_isready -U postgres -d restore_teste > /dev/null 2>&1; then
+  # pg_isready sozinho é fraco: durante o initdb, o servidor TEMPORÁRIO
+  # também responde (e depois é encerrado pelo próprio initdb — "FATAL:
+  # terminating connection due to administrator command"). Só considerar
+  # pronto quando os logs do entrypoint mostrarem o servidor FINAL aceitando
+  # conexões. grep -c (não -q): consome toda a entrada, sem SIGPIPE no
+  # docker logs sob pipefail.
+  LOGS=$(docker logs "$NOME" 2>&1)
+  if docker exec "$NOME" pg_isready -U postgres -d restore_teste > /dev/null 2>&1 \
+    && [ "$(printf '%s' "$LOGS" | grep -c 'database system is ready to accept connections')" -ge 1 ]; then
     PRONTO=1
     break
   fi
