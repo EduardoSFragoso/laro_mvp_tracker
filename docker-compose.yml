@@ -6,6 +6,8 @@ services:
         memswap_limit: 384m
         image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         container_name: laro-db
+        security_opt:
+            - 'no-new-privileges:true'
         logging:
             driver: json-file
             options:
@@ -40,6 +42,13 @@ services:
         memswap_limit: 256m
         build: .
         container_name: laro-bot
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        read_only: true
+        tmpfs:
+            - /tmp
         logging:
             driver: json-file
             options:
@@ -78,6 +87,9 @@ services:
         # marcar como unhealthy (o Docker puro nao faz isso sozinho).
         image: willfarrell/autoheal:1.1.0@sha256:794dfad2bd562984a6baaa7e4baa3ba1d211fc452f036dc2079a801a9a71a053
         container_name: laro-autoheal
+        security_opt:
+            - 'no-new-privileges:true'
+        read_only: true
         logging:
             driver: json-file
             options:
