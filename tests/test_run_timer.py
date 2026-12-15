@@ -19,10 +19,10 @@ import pytest
 
 import app
 from laro.domain.bot import Bot
-from laro.domain.models import ChannelState, GuildState, TrackEntryState
+from laro.domain.models import ChannelState, GuildState, Mvp, TrackEntryState
 from laro.domain.track_type import TrackType
-from laro.timer import event_timer, track_timer
 from laro.service import channel_service
+from laro.timer import event_timer, track_timer
 
 
 def make_bot() -> tuple:
@@ -82,7 +82,12 @@ def test_track_timer_erro_em_um_canal_nao_impede_o_outro(monkeypatch):
     canal_2 = ChannelState(id_channel=2, id_guild=1, type=TrackType.MVP)
     for canal in (canal_1, canal_2):
         canal.entry_states.append(
-            TrackEntryState(entry=SimpleNamespace(id=1), track_time=datetime.now() - timedelta(minutes=5), t1=60, t2=70)
+            TrackEntryState(
+                entry=Mvp(id=1, name='E1', map='moc_pryd06', t1=60, t2=70),
+                track_time=datetime.now() - timedelta(minutes=5),
+                t1=60,
+                t2=70,
+            )
         )
     guild_state.channel_states = {1: canal_1, 2: canal_2}
     atualizados: list[int] = []
@@ -105,7 +110,12 @@ def test_track_timer_cancellederror_propaga(monkeypatch):
     bot, guild_state = make_bot()
     canal_1 = ChannelState(id_channel=1, id_guild=1, type=TrackType.MVP)
     canal_1.entry_states.append(
-        TrackEntryState(entry=SimpleNamespace(id=1), track_time=datetime.now() - timedelta(minutes=5), t1=60, t2=70)
+        TrackEntryState(
+            entry=Mvp(id=1, name='E1', map='moc_pryd06', t1=60, t2=70),
+            track_time=datetime.now() - timedelta(minutes=5),
+            t1=60,
+            t2=70,
+        )
     )
     guild_state.channel_states = {1: canal_1}
 

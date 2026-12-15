@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -70,6 +71,10 @@ class ChannelState:
     notification_message: discord.Message | None = None
     entry_states: list[TrackEntryState] = field(default_factory=list)
     entry_logs: deque[EntryLog] = field(default_factory=deque)
+    # Lock por canal: serializa o update_track_time (cálculo dos logs,
+    # transação no banco e atualização em memória) para que rastreios
+    # simultâneos no mesmo canal não diverjam do banco.
+    track_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
 
 @dataclass
