@@ -42,7 +42,8 @@ def test_track_view_aceita_o_autor_do_comando():
     response.assert_not_awaited()
 
 
-# Outra pessoa do canal é rejeitada com mensagem efêmera e o clique é ignorado.
+# Outra pessoa do canal é rejeitada com mensagem efêmera e o clique é ignorado
+# — mesmo que tenha Gerenciar Servidor (aqui só quem pediu pode escolher).
 def test_track_view_rejeita_outro_usuario_com_mensagem_efemera():
     view = make_view(requester_id=42)
     response = AsyncMock()
@@ -53,6 +54,19 @@ def test_track_view_rejeita_outro_usuario_com_mensagem_efemera():
 
     assert asyncio.run(view.interaction_check(interaction)) is False
     response.assert_awaited_once_with('Apenas quem usou o comando pode escolher.', ephemeral=True)
+
+    # Ter Gerenciar Servidor NÃO autoriza: a regra é ser quem pediu.
+    admin_response = AsyncMock()
+    interaction_admin = cast(
+        discord.Interaction,
+        SimpleNamespace(
+            user=SimpleNamespace(id=99, guild_permissions=SimpleNamespace(manage_guild=True)),
+            response=SimpleNamespace(send_message=admin_response),
+        ),
+    )
+
+    assert asyncio.run(view.interaction_check(interaction_admin)) is False
+    admin_response.assert_awaited_once_with('Apenas quem usou o comando pode escolher.', ephemeral=True)
 
 
 # O callback do select REAL chama update_track_time quando a interação passa
