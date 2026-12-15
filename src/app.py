@@ -69,8 +69,16 @@ async def _run_timer(bot: Bot) -> None:
     from laro.timer import event_timer, track_timer
 
     while True:
-        await event_timer.EventTimer.timer(bot)
-        await track_timer.TrackTimer.timer(bot)
+        # Falha em um timer é registrada e não impede o outro nem o ciclo
+        # seguinte (antes, qualquer exceção derrubava o TaskGroup/processo).
+        try:
+            await event_timer.EventTimer.timer(bot)
+        except Exception:
+            log.exception('Event timer failed.')
+        try:
+            await track_timer.TrackTimer.timer(bot)
+        except Exception:
+            log.exception('Track timer failed.')
         await asyncio.sleep(bot.settings.timer_delay_secs)
 
 
