@@ -185,6 +185,17 @@ def test_dependabot_cobre_docker_compose():
     assert ('github-actions', '/') in ecossistemas
 
 
+def test_dependabot_ignore_major_do_postgres_no_docker_compose():
+    updates = carregar_dependabot()['updates']
+    compose = next(u for u in updates if u['package-ecosystem'] == 'docker-compose')
+    ignores = compose.get('ignore', [])
+    assert any(
+        i.get('dependency-name') == 'postgres'
+        and 'version-update:semver-major' in i.get('update-types', [])
+        for i in ignores
+    ), 'falta o ignore de major do postgres no ecossistema docker-compose'
+
+
 # ---------------------------------------------------------------------------
 # ci.yml (job docker)
 # ---------------------------------------------------------------------------
