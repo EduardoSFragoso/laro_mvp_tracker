@@ -209,9 +209,13 @@ def test_caminho_feliz_dump_valido_umask_e_rotacao(tmp_path):
         modo = (fakes2.backup_dir / dumps[0]).stat().st_mode & 0o777
         assert modo == 0o600, oct(modo)
     else:
+        # No Windows só dá para afirmar o código (o stat() não reflete modo);
+        # exigir a LINHA de código, não o comentário do cabeçalho.
+        import re
+
         texto_script = (RAIZ / 'scripts' / 'backup_laro.sh').read_text(encoding='utf-8')
-        assert 'umask 077' in texto_script
-        assert 'chmod 600' in texto_script
+        assert re.search(r'^umask 077$', texto_script, re.M), 'umask 077 sumiu do script'
+        assert re.search(r'^chmod 600', texto_script, re.M), 'chmod 600 sumiu do script'
     assert antigo_gz not in list(fakes2.backup_dir.iterdir())
     # Rotação NÃO apaga o que não é *.sql.gz.
     assert antigo_txt.exists()
