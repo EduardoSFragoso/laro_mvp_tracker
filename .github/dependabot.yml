@@ -30,8 +30,16 @@ updates:
     schedule:
       interval: weekly
   # Imagens do docker-compose.yml (suporte GA desde fev/2025; entende
-  # imagens fixadas por digest)
+  # imagens fixadas por digest). Major do Postgres (16 -> 17/18/19...) é
+  # ignorado: upgrade de major quebra o volume de dados existente e exige
+  # migração manual (docs.github.com dependabot-options-reference, ignore
+  # > update-types: version-update:semver-major vale para todos os
+  # ecossistemas, inclusive docker-compose).
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: postgres
+        update-types:
+          - version-update:semver-major
