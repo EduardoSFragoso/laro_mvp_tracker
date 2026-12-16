@@ -20,7 +20,7 @@ Detalhes de operação ficam no `handoff.md`; a verificação de infraestrutura 
 | Achado | Resolvido em | Status |
 |---|---|---|
 | Zero testes de caracterização e nada testando o banco real; refatorações futuras sem rede de segurança | PR #29 (Parte A com fakes; Parte B com Postgres real, `TEST_DATABASE_URL` e trava de banco `_test`) | Resolvido |
-| CI instalava pytest/ruff/pyright/pip-audit sem versão; actions por tag móvel (`@v7`); Dependabot alterava `src/requirements.txt` mas a imagem instalava `requirements.lock` — divergência invisível à CI | PR #30 (actions por SHA, versões fixadas em `requirements-dev.txt`, closure único em `src/requirements.txt`, job `docker` informativo) | Resolvido |
+| CI instalava pytest/ruff/pyright/pip-audit sem versão; actions por tag móvel (`@v7`); Dependabot alterava `src/requirements.txt` mas a imagem instalava um arquivo de lock separado que ele não atualizava — divergência invisível à CI | PR #30 (actions por SHA, versões fixadas em `requirements-dev.txt`, closure único em `src/requirements.txt`, job `docker` informativo) | Resolvido |
 | Timer rodava `while True` sem try/except: exceção derrubava o TaskGroup e o processo; `update_track_time` com corrida (dois rastreios simultâneos divergiam memória/banco); `!track` sem limite de frequência; select de track aceitava cliques de qualquer pessoa | PR #37 (try/except por servidor/canal com `CancelledError` intacto, `asyncio.Lock` por canal, cooldown de 3 s com teto de mapa, `TrackView.interaction_check`) | Resolvido |
 | Compose: logs json-file sem teto, sem limite de memória, `POSTGRES_PASSWORD` caía para `postgres` se faltasse, imagens por tag móvel, contêineres sem endurecimento | PR #38 (rotação 10 MiB × 3, limites bot 256m/db 384m/autoheal 32m, `${POSTGRES_PASSWORD:?}`, digests multi-arquitetura, `no-new-privileges`/`read_only`/`cap_drop`) | Resolvido |
 | Script de backup vivia só na VM (não versionado), deixava dump parcial em falha, sem ping `/fail`, sem ensaio de restauração | PR #42 (scripts versionados + `scripts/restore_test.sh` + end-to-end na CI) | Resolvido |
@@ -29,8 +29,8 @@ Detalhes de operação ficam no `handoff.md`; a verificação de infraestrutura 
 
 | Achado | Resolvido em | Status |
 |---|---|---|
-| Resquícios do projeto base (`fly.toml`, comentário no `.dockerignore`), e-mail pessoal e namespace de bucket em docs, número fixo de testes no handoff, typo | PR #28 | Resolvido |
-| Docs com `pg_dump -U postgres laro` fixo (origem de dumps soltos na pasta do projeto) e `psql -U laro` divergente do usuário real | PR #38 (comando passa a usar `$POSTGRES_USER`/`$POSTGRES_DB` do contêiner) | Resolvido |
+| Resquícios do projeto base na raiz (arquivo de configuração remanescente do Fly.io e comentário no `.dockerignore`), e-mail pessoal e namespace de bucket em docs, número fixo de testes no handoff, typo | PR #28 | Resolvido |
+| Docs com `pg_dump` fixando usuário e banco (`-U postgres laro`; origem de dumps soltos na pasta do projeto) e `psql` com usuário fixo divergente do usuário real do contêiner | PR #38 (comando passa a usar `$POSTGRES_USER`/`$POSTGRES_DB` do contêiner) | Resolvido |
 | Dependabot propunha major do Postgres (16 → 19), incompatível com o volume | PR #42 (`ignore` de `semver-major` no ecossistema docker-compose) | Resolvido |
 | Comandos por DM mal documentados (`!guilds`/`!notify`/`!sync`/`!channels` só para a dona do app; `!notify` manda DM em massa sem confirmação) | PR #28 (documentação do comportamento atual, sem mudar código) | Resolvido |
 
