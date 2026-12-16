@@ -7,3 +7,9 @@ __pycache__/
 .env.*
 *.pem
 *.key
+
+# Dumps e backups locais: SÓ na raiz (não afeta sql/)
+/backup*.sql
+/*.sql.gz
+/*.dump
+/backup_laro/

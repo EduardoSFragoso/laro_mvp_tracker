@@ -185,6 +185,20 @@ def test_dependabot_cobre_docker_compose():
     assert ('github-actions', '/') in ecossistemas
 
 
+def test_dependabot_ignore_major_do_postgres_no_docker_compose():
+    updates = carregar_dependabot()['updates']
+    compose = next(u for u in updates if u['package-ecosystem'] == 'docker-compose')
+    # Forma escrita para ser estável para o formatador (CRLF x LF): split
+    # fixado pelo magic trailing comma, sem linha que o ruff queira juntar.
+    regra_postgres = next(
+        (r for r in compose.get('ignore', []) if r.get('dependency-name') == 'postgres'),
+        {},
+    )
+    assert 'version-update:semver-major' in regra_postgres.get('update-types', []), (
+        'falta o ignore de major do postgres no ecossistema docker-compose'
+    )
+
+
 # ---------------------------------------------------------------------------
 # ci.yml (job docker)
 # ---------------------------------------------------------------------------
@@ -220,3 +234,31 @@ def test_ci_job_docker_prova_o_autoheal_no_runtime():
     assert 'ReadonlyRootfs' in run, run
     # Logs do contêiner não podem conter "error" nem "denied".
     assert 'grep -i' in run and 'error' in run and 'denied' in run, run
+
+
+def test_ci_job_docker_rodar_shellcheck_dos_scripts():
+    job = carregar_ci()['jobs']['docker']
+    passo = next((s for s in job['steps'] if 'Shellcheck' in s.get('name', '')), None)
+    assert passo, 'falta o step de shellcheck dos scripts de backup'
+    run = passo.get('run', '')
+    assert 'shellcheck' in run, run
+    assert 'scripts/backup_laro.sh' in run and 'scripts/restore_test.sh' in run, run
+
+
+def test_ci_job_docker_ensaia_backup_e_restauracao_de_ponta_a_ponta():
+    job = carregar_ci()['jobs']['docker']
+    passo = next((s for s in job['steps'] if 'ponta a ponta' in s.get('name', '')), None)
+    assert passo, 'falta o step end-to-end de backup e restauração'
+    run = passo.get('run', '')
+    # O script de backup REAL roda, com curl falso (sem rede/segredo)...
+    assert 'scripts/backup_laro.sh' in run, run
+    assert 'curl_falso' in run, run
+    assert 'PAR_URL_FILE' in run and 'HC_URL_FILE' in run, run
+    # ...e o ensaio de restauração roda sobre o dump gerado, exigindo RESTORE_OK.
+    assert 'scripts/restore_test.sh' in run, run
+    assert 'RESTORE_OK' in run, run
+    # O passo de derrubar remove também o contêiner do ensaio de restauração.
+    passo_down = next(s for s in job['steps'] if 'Derruba o projeto' in s.get('name', ''))
+    assert passo_down.get('if') == 'always()'
+    run_down = passo_down.get('run', '')
+    assert 'laro-restore-test-' in run_down, run_down

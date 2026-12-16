@@ -738,3 +738,37 @@ def test_db_dois_rastreios_concorrentes_mesmo_canal_convergem(conn, run):
     ]
     assert len(mem_ids) == 3
     assert mem_ids == db_ids, f'memória {mem_ids} != banco {db_ids}'
+
+
+# PR 7b: burst de guild_available/guild_join chega ANTES do on_ready (o
+# _delay_ready do discord.py despacha antes do ready). Com o bot fora da
+# janela de partida ele carregaria do banco; com o bot NÃO pronto, a guarda
+# tem que impedir QUALQUER acesso (leitura ou escrita) ao banco.
+def test_db_bot_nao_pronto_join_e_available_zero_acesso_ao_banco(conn, run):
+    guild_id = 990
+
+    run(conn.execute('INSERT INTO guild(id)VALUES($1)', guild_id))
+    acessos = []
+
+    async def pool_acquire():
+        acessos.append(1)
+        raise AssertionError('banco não pode ser tocado com o bot não pronto')
+
+    bot = cast(
+        Bot,
+        SimpleNamespace(
+            guild_states={},
+            tracker_ready=False,  # partida fria: pool ainda não criada
+            pool_acquire=pool_acquire,
+            pool_release=AsyncMock(),
+        ),
+    )
+    guild = cast(discord.Guild, SimpleNamespace(id=guild_id, name='G990'))
+
+    run(on_guild_join(guild, bot))
+    run(on_guild_available(guild, bot))
+
+    assert acessos == [], f'{len(acessos)} acesso(s) ao banco com bot não pronto'
+    assert bot.guild_states == {}
+    # Nada escrito: a linha pré-existente segue intacta.
+    assert run(conn.fetchval('SELECT count(*) FROM guild WHERE id=$1', guild_id)) == 1

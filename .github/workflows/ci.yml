@@ -106,6 +106,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # shellcheck já vem pré-instalado no runner ubuntu-latest; se um dia
+      # sair da imagem, fixar versão via apt antes de reintroduzir.
+      - name: Shellcheck dos scripts de backup e restauração
+        run: shellcheck scripts/backup_laro.sh scripts/restore_test.sh
       - name: Build da imagem
         run: docker build -t laro-bot:ci .
       - name: Smoke de imports no contêiner
@@ -136,6 +140,30 @@ jobs:
           docker inspect -f '{{.HostConfig.LogConfig.Config}}' laro-db | grep -o 'max-size:10m'
           docker inspect -f '{{.HostConfig.LogConfig.Config}}' laro-db | grep -o 'max-file:3'
           [ "$(docker inspect -f '{{.HostConfig.Memory}}' laro-db)" = '402653184' ]
+      # End-to-end REAL do backup: roda o script versionado contra o db do
+      # projeto descartável (curl falso no PATH: sem rede, sem segredo; URLs
+      # dummy em arquivos temporários) e em seguida ensaia a restauração do
+      # dump gerado. Falha se o restore não imprimir RESTORE_OK.
+      - name: Ensaia backup e restauração de ponta a ponta
+        env:
+          POSTGRES_PASSWORD: senha-teste-ci-descartavel
+          COMPOSE_PROJECT_NAME: laro_ci
+          COMPOSE_FILE: ${{ github.workspace }}/docker-compose.yml
+          BACKUP_DIR: /tmp/backup_laro_ci
+          PAR_URL_FILE: /tmp/par_url_ci
+          HC_URL_FILE: /tmp/hc_url_ci
+        run: |
+          mkdir -p "$BACKUP_DIR"
+          echo 'https://par.falso.objectstorage.test/p/exemplo' > "$PAR_URL_FILE"
+          echo 'https://hc-ping.falso.test/exemplo' > "$HC_URL_FILE"
+          mkdir -p /tmp/curl_falso
+          printf '#!/bin/sh\necho "curl $*" >> /tmp/curl_falso/chamadas.log\nexit 0\n' > /tmp/curl_falso/curl
+          chmod +x /tmp/curl_falso/curl
+          PATH="/tmp/curl_falso:$PATH" bash scripts/backup_laro.sh
+          grep -q -- '-X PUT' /tmp/curl_falso/chamadas.log
+          ls "$BACKUP_DIR"/*.sql.gz
+          bash scripts/restore_test.sh | tee /tmp/restore_saida.log
+          grep -q 'RESTORE_OK' /tmp/restore_saida.log
       # Exercita o digest do autoheal no runtime: contêiner read-only
       # deve rodar com logs limpos (sem 'error'/'denied').
       - name: Sobe o autoheal e confere read-only e logs limpos
@@ -154,4 +182,8 @@ jobs:
         if: always()
         env:
           POSTGRES_PASSWORD: senha-teste-ci-descartavel
-        run: docker compose -p laro_ci down -v
+        run: |
+          docker compose -p laro_ci down -v
+          # Contêiner do ensaio de restauração, se sobrou (o script tem --rm
+          # e trap próprio, mas a limpeza aqui garante mesmo em falha).
+          docker rm -f $(docker ps -aq --filter name=laro-restore-test-) 2> /dev/null || true
