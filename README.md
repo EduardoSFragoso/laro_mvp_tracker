@@ -30,6 +30,23 @@ TIMER_DELAY_SECS=atraso do timer do bot em segundos (padrão = 5 segundos)
 TIMEZONE=timezone usada para horários em formato HH:MM (padrão = America/Sao_Paulo)
 COMMAND_PREFIX=prefixo dos comandos do bot no chat (padrão = !)
 ```
+
+As demais variáveis do [`.env.example`](.env.example):
+
+```properties
+# CREDS DO POSTGRES DO DOCKER COMPOSE (defaults: postgres/laro)
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres   # OBRIGATÓRIA no docker compose (sem valor padrão)
+POSTGRES_DB=laro
+
+# MONITORAMENTO (detalhes em docs/hosting-oracle.md)
+HEALTH_PORT=8080      # porta do GET /health; 0 desliga o servidor de health
+HEARTBEAT_URL=        # URL de heartbeat para monitor externo; vazio = sem heartbeat
+HEARTBEAT_SECS=60     # intervalo do heartbeat em segundos
+
+# LEGADO (sem efeito na versão atual)
+GUILD_ID=
+```
 3. Em um terminal, vá até a pasta `src`.
 4. Execute `pip install -r requirements.txt` para instalar as dependências.
 5. Execute `python app.py` para iniciar o bot.
@@ -38,8 +55,10 @@ COMMAND_PREFIX=prefixo dos comandos do bot no chat (padrão = !)
 
 A raiz tem um `docker-compose.yml` que sobe **Postgres (com schema + seed LATAM aplicados automaticamente) e o bot**:
 
-1. Copie `.env.example` para `.env` na raiz e preencha ao menos `BOT_USER_TOKEN` (a `DATABASE_URL` é sobrescrita pelo compose para apontar ao serviço `db`).
+1. Copie `.env.example` para `.env` na raiz e preencha `BOT_USER_TOKEN` e `POSTGRES_PASSWORD` (a `POSTGRES_PASSWORD` é **obrigatória**: sem ela o `docker compose config/up` falha; a `DATABASE_URL` é sobrescrita pelo compose para apontar ao serviço `db`).
 2. `docker compose up --build`
+
+O compose usa imagens fixadas por digest (`postgres:16`, `willfarrell/autoheal:1.1.0`, `python:3.15.2-alpine`), limites de memória por serviço (bot 256m, db 384m, autoheal 32m) e rotação de logs (10 MiB × 3 arquivos por serviço). O serviço `db` não publica portas: acesse o Postgres com `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`.
 
 > Para hospedar o bot 24/7 em uma VM Oracle Cloud (Always Free) com auto-recuperação e alarmes externos, veja [docs/hosting-oracle.md](docs/hosting-oracle.md).
 
@@ -54,7 +73,7 @@ Se o banco já tinha a lista antiga de MVPs, rode `sql/seed_mvp_latam.sql` para 
 psql "$DATABASE_URL" -f sql/seed_mvp_latam.sql
 ```
 
-⚠️ O script é transacional e remove os MVPs e apelidos atuais (apagando também os rastreios e guildas ligados a eles).
+⚠️ O script é transacional e remove os MVPs e apelidos atuais (apagando também os rastreios e guildas ligados a eles). Use só em banco de **desenvolvimento/local**: em produção o seed nunca deve ser rodado à mão (mudanças de schema são `ALTER` manuais com backup antes — veja o [handoff.md](handoff.md)).
 
 ## Dados do LATAM
 
@@ -191,11 +210,48 @@ Vigia do Tempo | Time Holder | Torre Distorcida (3) | 120~130 min
 ## Testes e validação
 
 ```bash
-pip install -r src/requirements.txt -r requirements-dev.txt pytest
-pytest
-python scripts/validate_sql.py  # valida sintaxe e contagens do SQL
+pip install -r src/requirements.txt -r requirements-dev.txt
+ruff check .
+ruff format --check .
+python -m pytest -q
+python -m pyright                # 0 errors (modo basic)
+python scripts/validate_sql.py   # valida sintaxe e contagens do SQL
+pip-audit -r src/requirements.txt --strict
+pip-audit -r requirements-dev.txt --strict
 ```
+
+Os testes que usam Postgres de verdade (`tests/test_db_integration.py` e partes
+de outras suítes) só rodam com `TEST_DATABASE_URL` definida; sem ela, são
+**pulados** e a suíte segue verde. A variável aponta para um banco com sufixo
+`_test` (a suíte carrega o `sql/laro.sql` real, que começa com `DROP TABLE` —
+a trava de segurança recusa banco fora de `localhost`/`127.0.0.1` ou sem o
+sufixo `_test`):
+
+```bash
+docker run -d --rm --name laro-test-db-pytest -e POSTGRES_DB=laro_test \
+  -e POSTGRES_PASSWORD=laro_test -p 127.0.0.1:55432:5432 postgres:16
+TEST_DATABASE_URL='postgresql://postgres:laro_test@127.0.0.1:55432/laro_test' python -m pytest -q
+docker stop laro-test-db-pytest
+```
+
+## Backup e restauração
+
+- [`scripts/backup_laro.sh`](scripts/backup_laro.sh): backup diário na VM (cron 04:00 UTC) — dump → gzip → validação (tamanho, tabelas e linha final) → OCI Object Storage → monitor externo; em qualquer falha, ping de falha e nada sobrescrito.
+- [`scripts/restore_test.sh`](scripts/restore_test.sh): ensaio de restauração em contêiner Postgres descartável (`RESTORE_OK`/`RESTORE_FAIL`); sugerido rodar mensalmente e após mudanças de schema.
+- Instalação na VM, credenciais (PAR), versioning no bucket e periodicidade: seção **Backup e restauração** do [handoff.md](handoff.md).
 
 ## Deploy
 
-O `docker-compose.yml` na raiz sobe Postgres + bot, configurados pelo `.env` (modelo: `.env.example`). Para hospedar em VM (Oracle Cloud Always Free), veja [docs/hosting-oracle.md](docs/hosting-oracle.md).
+A VM roda o mesmo `docker-compose.yml` da raiz, configurado pelo `.env` (`POSTGRES_PASSWORD` obrigatória). Fluxo curto (detalhes, validação e reversão no [handoff.md](handoff.md)):
+
+```bash
+cd ~/laro_mvp_tracker
+bash ~/backup_laro.sh          # backup antes de tudo (check backup-laro verde)
+git pull --ff-only
+docker compose config -q       # valida o compose antes de subir
+docker compose up -d --build
+docker compose ps              # db healthy; bot up
+docker compose logs --since 5m bot | grep -i ERROR   # não pode haver ERROR
+```
+
+Prova funcional: um `!track` num canal de MVP e a tabela atualizando. Para voltar atrás: `git checkout <commit-anterior> -- .` (ou `git revert`) seguido de `docker compose up -d --build`. Para hospedar em VM (Oracle Cloud Always Free), veja [docs/hosting-oracle.md](docs/hosting-oracle.md).
