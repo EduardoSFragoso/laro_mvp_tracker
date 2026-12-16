@@ -33,6 +33,7 @@ Detalhes de operação ficam no `handoff.md`; a verificação de infraestrutura 
 | Docs com `pg_dump` fixando usuário e banco (`-U postgres laro`; origem de dumps soltos na pasta do projeto) e `psql` com usuário fixo divergente do usuário real do contêiner | PR #38 (comando passa a usar `$POSTGRES_USER`/`$POSTGRES_DB` do contêiner) | Resolvido |
 | Dependabot propunha major do Postgres (16 → 19), incompatível com o volume | PR #42 (`ignore` de `semver-major` no ecossistema docker-compose) | Resolvido |
 | Comandos por DM mal documentados (`!guilds`/`!notify`/`!sync`/`!channels` só para a dona do app; `!notify` manda DM em massa sem confirmação) | PR #28 (documentação do comportamento atual, sem mudar código) | Resolvido |
+| Limpeza na VM: 2 dumps soltos de 2026-11-23 na pasta do projeto e 2 imagens sem uso (`postgres:16` antiga e `autoheal:latest`) apagados | Ação operacional do dono em 2026-12-16 (sem PR; registrada no `handoff.md`) | Resolvido |
 
 ### Aceitos (decisão do dono, 2026-12-16)
 
@@ -47,7 +48,7 @@ Detalhes de operação ficam no `handoff.md`; a verificação de infraestrutura 
 
 | Item | Status |
 |---|---|
-| Higiene na VM: desativar `rpcbind`, `PermitRootLogin no`, revisar `ip6tables`, conferir `unattended-upgrades`, apagar imagem antiga do Postgres e dumps soltos | Opcional (lista no `handoff.md`) |
+| Higiene na VM: desativar `rpcbind`, `PermitRootLogin no`, revisar `ip6tables`, conferir `unattended-upgrades` | Opcional (lista no `handoff.md`) |
 | Socket-proxy na frente do `docker.sock` do `autoheal` | Opcional |
 | Limpeza manual de órfãos no banco (resíduos de servidores que saíram sem remoção rastreada) | Opcional (só com backup antes e confirmação do dono) |
 
@@ -63,5 +64,5 @@ Detalhes de operação ficam no `handoff.md`; a verificação de infraestrutura 
 
 ## Lições do processo
 
-- **PR #36 assumiu que `guild_available` não ocorria antes do `on_ready`** — errado: `_delay_ready` despacha os eventos de servidor antes do `ready` em toda (re)conexão. Em produção, a partida fria produzia um ERROR com traceback por servidor. Corrigido no PR #41 com guarda em `ensure_guild_state` e teste com o `ConnectionState` real. Lição: premissa sobre ordem de eventos da biblioteca precisa de teste com o artefato real desde o primeiro PR.
+- **PR #36 assumiu que `guild_available` não ocorria antes do `on_ready`** — errado: `_delay_ready` despacha os eventos de servidor antes do `ready` em toda (re)conexão. Em produção, a partida fria produzia um ERROR com traceback por servidor. Corrigido no PR #41 com a guarda `bot_em_partida` (`src/laro/service/guild_service.py`, L55), chamada nos handlers `on_guild_join` (`src/laro/event/on_guild_join.py`, L20) e `on_guild_available` (`src/laro/event/on_guild_available.py`, L23) ANTES de `ensure_guild_state`, e teste com o `ConnectionState` real. Lição: premissa sobre ordem de eventos da biblioteca precisa de teste com o artefato real desde o primeiro PR.
 - **O script de backup do PR #42 rejeitava dumps grandes**: `gzip -dc | grep -q` sob `set -o pipefail` faz o `grep -q` sair cedo, o gzip levar SIGPIPE (141) e o pipeline falhar — um dump válido de ~400 KB era rejeitado. Corrigido no mesmo PR (descompactar uma vez para arquivo temporário e grepar sobre o arquivo). Lição: `grep -q` em pipeline com `pipefail` é armadilha clássica; os testes de backup usam dumps grandes justamente por causa disso.
