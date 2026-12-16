@@ -78,6 +78,24 @@ Os dois testes que fixavam o comportamento de risco do `load_database` foram ren
 - **Pontos de entrada** (listados na auditoria do PR 6): `update_track_time` é alcançado por (1) `!track` → `on_message._cmd_track` → `track_core` → `track_by_message` → `_dispatch_track`; (2) `TrackSelect.callback` (select da resposta de múltiplos matches); (3) modal ➕ da mensagem viva (`ChannelMessageTrackModal.on_submit` → `track_by_interaction` → `_dispatch_track`). O cooldown cobre apenas o caminho (1); o lock cobre os três.
 - **Reverter o PR 6**: `git revert` do merge (sem migração nem mudança de schema). Efeito da reversão: volta "exceção no timer derruba o processo (restart recupera)", rastreios simultâneos podem divergir memória/banco, `!track` sem limite de frequência e select aceitando qualquer pessoa do canal.
 
+## Decisões do dono e riscos aceitos (2026-12-16)
+
+- **O app conecta com o usuário DONO das tabelas (`POSTGRES_USER`) e seguirá assim**: não haverá role de menor privilégio nem sistema de migrações versionadas. Risco aceito pelo dono. Mitigações que já existem:
+  - db sem portas publicadas (só na rede interna do compose) e `POSTGRES_PASSWORD` obrigatória no compose (PR #38);
+  - limites de memória e rotação de logs no compose (PR #38);
+  - backup validado antes do envio e restauração ensaiada de ponta a ponta (PR #42);
+  - nenhum DELETE automático de servidores ausentes em `on_ready`/join/available (PRs #35, #36 e #41).
+- **`sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios**: só rodam no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca à mão em produção.** Mudanças de schema são `ALTER` manuais. Procedimento curto para uma mudança de schema:
+  1. Backup imediatamente antes (rodar `scripts/backup_laro.sh` à mão e conferir o healthchecks);
+  2. Testar o `ALTER` primeiro numa branch descartável local: subir o Postgres descartável de teste (receita na seção "Testes de integração"), aplicar o `ALTER` (e o que mais precisar) num banco carregado com o schema atual, conferir que o bot carrega;
+  3. Só então aplicar no banco de produção via `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'`.
+- **Higiene opcional NÃO feita** (para quem continuar; nada disso é exposição hoje):
+  - desativar o `rpcbind` (escuta na porta 111; o iptables IPv4 bloqueia e não há IPv6 público);
+  - `PermitRootLogin no` (hoje `without-password`, só chave — valor relatado pelo dono);
+  - `ip6tables` com política ACCEPT e sem regras (sem exposição enquanto não houver IPv6 público);
+  - apagar a imagem antiga do Postgres e os dumps soltos na pasta do projeto na VM (feito pelo dono com confirmação);
+  - `unattended-upgrades`: **não verificado**.
+
 ## Deploy na VM (via MobaXterm; agente sugere, aqui executa)
 
 ```bash
