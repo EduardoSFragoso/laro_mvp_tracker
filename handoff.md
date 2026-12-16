@@ -93,8 +93,8 @@ Os dois testes que fixavam o comportamento de risco do `load_database` foram ren
   - desativar o `rpcbind` (escuta na porta 111; o iptables IPv4 bloqueia e não há IPv6 público);
   - `PermitRootLogin no` (hoje `without-password`, só chave — valor relatado pelo dono);
   - `ip6tables` com política ACCEPT e sem regras (sem exposição enquanto não houver IPv6 público);
-  - apagar a imagem antiga do Postgres e os dumps soltos na pasta do projeto na VM (feito pelo dono com confirmação);
   - `unattended-upgrades`: **não verificado**.
+- **Feito em 2026-12-16 pelo dono** (limpeza da VM; o agente não acessa a VM): apagados os **2 dumps soltos de 2026-11-23** na pasta do projeto e as **2 imagens sem uso** (`postgres:16` antiga e `autoheal:latest`). Estado final conferido: 3 contêineres healthy; imagens restantes: a do Postgres rodando (puxada por digest) e `autoheal:1.1.0`.
 
 ## Deploy na VM (via MobaXterm; agente sugere, aqui executa)
 
@@ -105,6 +105,8 @@ cd ~/laro_mvp_tracker && git pull && docker compose pull autoheal && docker comp
 Banco: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'` (porta NÃO publicada fora do compose; o usuário vem de POSTGRES_USER).
 
 Endurecimento do compose (PR 7): a VM só adota a configuração nova (rotação de logs, limites de memória, digests, contêineres endurecidos, POSTGRES_PASSWORD obrigatória) no próximo `docker compose up -d --build`; o que muda, validar antes (`docker compose config -q`), conferir depois (`docker inspect` de LogConfig/Memory) e reverter: `docs/hosting-oracle.md` seção 7.
+
+No `docker images`, a imagem do Postgres aparece como `postgres:<none>` porque o compose a puxa por digest; **não apagar essa imagem** (o `laro-db` usa).
 
 Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilhada. A regra TCP 443 é necessária para outro projeto; mudanças nela afetam ambas as VMs. Não remover sem avaliar esse impacto.
 
