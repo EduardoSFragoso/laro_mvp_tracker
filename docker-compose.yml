@@ -85,7 +85,7 @@ services:
         memswap_limit: 32m
         # Vigia containers com label 'autoheal' e reinicia os que o healthcheck
         # marcar como unhealthy (o Docker puro nao faz isso sozinho).
-        image: willfarrell/autoheal:1.1.0@sha256:794dfad2bd562984a6baaa7e4baa3ba1d211fc452f036dc2079a801a9a71a053
+        image: willfarrell/autoheal:1.2.0@sha256:31f580ef0279eaced5b38d631b08c474d70d8403c1c2fdd6ddcf2e879d5f3f7c
         container_name: laro-autoheal
         security_opt:
             - 'no-new-privileges:true'

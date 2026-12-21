@@ -78,6 +78,24 @@ Os dois testes que fixavam o comportamento de risco do `load_database` foram ren
 - **Pontos de entrada** (listados na auditoria do PR 6): `update_track_time` é alcançado por (1) `!track` → `on_message._cmd_track` → `track_core` → `track_by_message` → `_dispatch_track`; (2) `TrackSelect.callback` (select da resposta de múltiplos matches); (3) modal ➕ da mensagem viva (`ChannelMessageTrackModal.on_submit` → `track_by_interaction` → `_dispatch_track`). O cooldown cobre apenas o caminho (1); o lock cobre os três.
 - **Reverter o PR 6**: `git revert` do merge (sem migração nem mudança de schema). Efeito da reversão: volta "exceção no timer derruba o processo (restart recupera)", rastreios simultâneos podem divergir memória/banco, `!track` sem limite de frequência e select aceitando qualquer pessoa do canal.
 
+## Decisões do dono e riscos aceitos (2026-12-16)
+
+- **O app conecta com o usuário DONO das tabelas (`POSTGRES_USER`) e seguirá assim**: não haverá role de menor privilégio nem sistema de migrações versionadas. Risco aceito pelo dono. Mitigações que já existem:
+  - db sem portas publicadas (só na rede interna do compose) e `POSTGRES_PASSWORD` obrigatória no compose (PR #38);
+  - limites de memória e rotação de logs no compose (PR #38);
+  - backup validado antes do envio e restauração ensaiada de ponta a ponta (PR #42);
+  - nenhum DELETE automático de servidores ausentes em `on_ready`/join/available (PRs #35, #36 e #41).
+- **`sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios**: só rodam no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca à mão em produção.** Mudanças de schema são `ALTER` manuais. Procedimento curto para uma mudança de schema:
+  1. Backup imediatamente antes (rodar `scripts/backup_laro.sh` à mão e conferir o healthchecks);
+  2. Testar o `ALTER` primeiro numa branch descartável local: subir o Postgres descartável de teste (receita na seção "Testes de integração"), aplicar o `ALTER` (e o que mais precisar) num banco carregado com o schema atual, conferir que o bot carrega;
+  3. Só então aplicar no banco de produção via `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'`.
+- **Higiene opcional NÃO feita** (para quem continuar; nada disso é exposição hoje):
+  - desativar o `rpcbind` (escuta na porta 111; o iptables IPv4 bloqueia e não há IPv6 público);
+  - `PermitRootLogin no` (hoje `without-password`, só chave — valor relatado pelo dono);
+  - `ip6tables` com política ACCEPT e sem regras (sem exposição enquanto não houver IPv6 público);
+  - `unattended-upgrades`: **não verificado**.
+- **Feito em 2026-12-16 pelo dono** (limpeza da VM; o agente não acessa a VM): apagados os **2 dumps soltos de 2026-11-23** na pasta do projeto e as **2 imagens sem uso** (`postgres:16` antiga e `autoheal:latest`). Estado final conferido: 3 contêineres healthy; imagens restantes: a do Postgres rodando (puxada por digest) e `autoheal:1.1.0`.
+
 ## Deploy na VM (via MobaXterm; agente sugere, aqui executa)
 
 ```bash
@@ -87,6 +105,8 @@ cd ~/laro_mvp_tracker && git pull && docker compose pull autoheal && docker comp
 Banco: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'` (porta NÃO publicada fora do compose; o usuário vem de POSTGRES_USER).
 
 Endurecimento do compose (PR 7): a VM só adota a configuração nova (rotação de logs, limites de memória, digests, contêineres endurecidos, POSTGRES_PASSWORD obrigatória) no próximo `docker compose up -d --build`; o que muda, validar antes (`docker compose config -q`), conferir depois (`docker inspect` de LogConfig/Memory) e reverter: `docs/hosting-oracle.md` seção 7.
+
+No `docker images`, a imagem do Postgres aparece como `postgres:<none>` porque o compose a puxa por digest; **não apagar essa imagem** (o `laro-db` usa).
 
 Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilhada. A regra TCP 443 é necessária para outro projeto; mudanças nela afetam ambas as VMs. Não remover sem avaliar esse impacto.
 
@@ -149,11 +169,18 @@ Rede Oracle: as duas VMs deste ambiente usam a Security List padrão compartilha
 | Tudo morto / VM fora | healthchecks.io → e-mail |
 | VM sobrecarregada | alarme Oracle `laro-cpu-alta` (CpuUtilization > 80% por 10 min) → tópico `alertas-laro` → e-mail |
 | Memória | limites no compose (bot 256m, db 384m, autoheal 32m, sem swap extra) — observar com `docker stats`; num OOM o contêiner é morto e `restart: unless-stopped` o traz de volta |
-| Perda do volume do banco | `~/backup_laro.sh` na VM, cron `0 4 * * *`: dump+gzip → OCI `laro-db-backups` (objeto único via PAR de escrita) → rotação local 7 dias → ping no healthchecks `backup-laro` (grace 1h). URLs secretas em `~/.laro_par_url` e `~/.laro_backup_hc_url` (600, fora do repo). Detalhes: `docs/auditoria-infra.md` seção 2 |
+| Perda do volume do banco | `~/backup_laro.sh` na VM, cron `0 4 * * *`: dump+gzip → OCI `laro-db-backups` (objeto único via PAR de escrita, com versioning e ciclo de vida de 30 dias desde 2026-12-16) → rotação local 7 dias → ping no healthchecks `backup-laro` (grace 1h). URLs secretas em `~/.laro_par_url` e `~/.laro_backup_hc_url` (600, fora do repo). Detalhes: `docs/auditoria-infra.md` seção 2 |
 
 ## Backup e restauração (scripts versionados desde 2026-12-15)
 
 O script que antes vivia só na VM (`~/backup_laro.sh`) agora é versionado: `scripts/backup_laro.sh` (mesmo fluxo e mesmos caminhos padrão, mais validação do dump ANTES do upload e ping `/fail` no healthchecks em qualquer falha) e `scripts/restore_test.sh` (ensaio de restauração em contêiner descartável). Nenhuma URL nos arquivos: segredos continuam em `~/.laro_par_url` e `~/.laro_backup_hc_url` na VM.
+
+**Estado atual (confirmado pelo dono em 2026-12-16, só console do OCI — o agente não acessa a VM nem o OCI)**:
+- Script versionado instalado na VM no lugar do antigo; o antigo está guardado como `~/backup_laro.sh.bak` até completar uma semana sem falhas.
+- Primeira execução manual do script novo e ensaio de restauração com dump real de produção: sucesso (check `backup-laro` verde no healthchecks e `RESTORE_OK`).
+- **Object Versioning** ativado no bucket de backups e regra de **ciclo de vida** criada para apagar versões anteriores após 30 dias, com a policy de IAM `Allow service objectstorage-sa-saopaulo-1 to manage object-family in tenancy` no compartimento raiz (nome no console: `console-iam-policy-20261216-0031`).
+
+**PAR registrado**: nome `laro-backup-upload`, acesso "Permit object writes", alvo o objeto `laro-latest.sql.gz`, expira em **2028-12-31 00:30 UTC**. Tarefa de renovação com data: **criar o novo PAR até 2028-11-30**. Procedimento: criar o novo PAR → gravar a URL em `~/.laro_par_url` (modo 600; nunca em arquivo do repo nem em chat) → rodar o script à mão → conferir o healthchecks → só então apagar o PAR antigo. Um PAR vencido faz o upload falhar e o check `backup-laro` ficar vermelho.
 
 **Instalação do script novo na VM** (executa o dono):
 1. Comparar com o atual: `diff ~/backup_laro.sh scripts/backup_laro.sh` (copiando o repo novo antes; o diff deve mostrar só as melhorias de validação/trap).
@@ -165,17 +192,17 @@ O script que antes vivia só na VM (`~/backup_laro.sh`) agora é versionado: `sc
 
 **Atenção à rotação**: a limpeza local do script apaga **qualquer** `*.sql.gz` com mais de 7 dias dentro de `~/backup_laro/` — inclusive dumps manuais (ex.: `pre_deploy_*.sql.gz` guardados ali). Dump manual que precise durar mais: guarde em outro diretório (ex.: `~/backup_laro/manual/`), não no diretório de rotação.
 
-**Console OCI (HIPÓTESE — confirmar na documentação atual e no console antes de executar)**:
+**Console OCI (confirmado pelo dono em 2026-12-16; referências da documentação)**:
 - Ativar **Object Versioning** no bucket `laro-db-backups` (console → bucket → *Versioning*: doc https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/versioning.htm).
 - Criar regra de **ciclo de vida** que apaga versões anteriores após 30 dias (doc https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/lifecyclemanagement.htm). Alerta: regras de ciclo de vida exigem uma **policy de IAM** para o serviço Object Storage gerenciar objetos (doc https://docs.oracle.com/en-us/iaas/Content/Identity/Concepts/objectstoragepolicytopics.htm) — sem ela a regra pode não executar.
-- Registrado: o PAR atual expira em **2028**; tarefa de renovação/revogação já listada nas Pendências.
-- Com versioning ativo, a pendência "objeto único sobrescrito" fica **em andamento** (só se resolve de fato após o dono confirmar versioning + lifecycle no console).
+- Registrado: o PAR atual expira em **2028-12-31 00:30 UTC**; renovação até **2028-11-30** (procedimento completo na seção acima e nas Pendências).
+- Com versioning ativo e a regra de ciclo de vida criada, a pendência "objeto único sobrescrito" está **resolvida no console**; falta confirmar o primeiro ciclo automático com 2 versões (checklist nas Pendências).
 
 ## Pendências
 
 - Assinatura de commits: se um dia exigir, testar em PR descartável (doc avisa que Rebase and merge pode bloqear).
-- Backup: automatizado desde 2026-11-23 (detalhes na tabela de resiliência e em `docs/auditoria-infra.md` seção 2). Rodada diária validada em 2026-12-14 (dumps locais diários e check `backup-laro` verde). Revogar/renovar a URL do PAR antes de expirar (2028). Se desligar ou trocar o fluxo, lembrar de limpar os segredos `~/.laro_par_url` / `~/.laro_backup_hc_url` na VM.
-- **Backup no OCI (em andamento, PR 8)**: o objeto continua único sobrescrito (`laro-latest.sql.gz`) até o dono ativar Object Versioning + regra de ciclo de vida (passos como HIPÓTESE na seção "Backup e restauração" acima). A cópia local datada de 7 dias na VM segue como rede de segurança.
+- Backup: automatizado desde 2026-11-23 (detalhes na tabela de resiliência e em `docs/auditoria-infra.md` seção 2). Rodada diária validada em 2026-12-14 (dumps locais diários e check `backup-laro` verde). Revogar/renovar a URL do PAR **até 2028-11-30** (procedimento na seção "Backup e restauração"). Se desligar ou trocar o fluxo, lembrar de limpar os segredos `~/.laro_par_url` / `~/.laro_backup_hc_url` na VM.
+- **[ ] Backup no OCI — conferir o primeiro ciclo com versioning**: depois do backup automático das **04:00 UTC de 2026-12-17**, o objeto `laro-latest.sql.gz` no bucket deve mostrar **2 versões** (a nova e a anterior). A confirmar pelo dono no console do OCI.
 - `sql/laro.sql` começa com `DROP TABLE` de tudo e `sql/seed_mvp_latam.sql` faz `DELETE` nos rastreios: só são seguros no primeiro boot de um volume vazio (via `docker-entrypoint-initdb.d`). **Nunca rodar à mão em produção** — apagariam rastreios/settings.
 - ~~`load_database` apaga do banco os servidores ausentes de `bot.guilds`~~ **Resolvido no PR 4 (2026-12-14)**: não há mais limpeza automática (seção "Servidores órfãos" acima); órfãos são preservados e sinalizados no log.
 - ~~O Dependabot só altera `src/requirements.txt` e não atualiza o lock da imagem~~ **Resolvido em 2026-12-14**: há um único arquivo de runtime (`src/requirements.txt`, closure completo) — o que o Dependabot altera é o que a imagem instala (seção "Dependências" acima).
