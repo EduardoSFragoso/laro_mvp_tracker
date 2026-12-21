@@ -180,7 +180,8 @@ def test_dependabot_cobre_docker_compose():
     ecossistemas = {(u['package-ecosystem'], u['directory']) for u in updates}
     assert ('docker-compose', '/') in ecossistemas
     assert ('docker', '/') in ecossistemas
-    assert ('pip', '/src') in ecossistemas
+    # UMA entry pip na raiz: entrada /src separada gera PRs duplicados
+    # (ver test_dependabot_pip_uma_unica_entrada_com_runtime_e_cooldown).
     assert ('pip', '/') in ecossistemas
     assert ('github-actions', '/') in ecossistemas
 

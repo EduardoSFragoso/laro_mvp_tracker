@@ -170,18 +170,25 @@ def test_dependabot_cobre_os_quatro_ecossistemas():
     config = yaml.safe_load(ler('.github/dependabot.yml'))
     entradas = {(u['package-ecosystem'], u['directory']) for u in config['updates']}
     esperado = {
-        ('pip', '/src'),
         ('pip', '/'),
         ('github-actions', '/'),
         ('docker', '/'),
+        ('docker-compose', '/'),
     }
     assert esperado <= entradas, f'ecossistemas ausentes: {esperado - entradas}'
 
 
-def test_dependabot_pip_src_agrupa_runtime_com_cooldown():
+def test_dependabot_pip_uma_unica_entrada_com_runtime_e_cooldown():
+    # UMA entry pip só: blocos sobrepostos do mesmo ecossistema violam a
+    # documentação do Dependabot ("no overlap in directories defined") e
+    # geram PRs duplicados — aconteceu com o #47 (avulso) e o #48 (agrupado)
+    # para o mesmo idna em src/requirements.txt.
     config = yaml.safe_load(ler('.github/dependabot.yml'))
-    src = next(u for u in config['updates'] if u['package-ecosystem'] == 'pip' and u['directory'] == '/src')
-    grupo = src.get('groups', {})
-    assert grupo, 'pip /src sem groups: bumps de runtime viram N PRs'
-    cooldown = src.get('cooldown', {})
-    assert cooldown.get('default-days') == 7, 'pip /src sem cooldown de 7 dias: risco de bump de versão recém-publicada'
+    pips = [u for u in config['updates'] if u['package-ecosystem'] == 'pip']
+    assert len(pips) == 1, f'pip com {len(pips)} entradas: risco de PRs duplicados'
+    pip = pips[0]
+    assert pip['directory'] == '/', 'entry pip na raiz: a varredura recursiva cobre src/'
+    grupo = pip.get('groups', {}).get('runtime', {})
+    assert grupo.get('dependency-type') == 'production', 'grupo runtime sem dependency-type: production'
+    cooldown = pip.get('cooldown', {})
+    assert cooldown.get('default-days') == 7, 'pip sem cooldown de 7 dias: risco de bump de versão recém-publicada'
