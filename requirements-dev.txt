@@ -5,7 +5,7 @@
 # sqlglot alimenta o scripts/validate_sql.py; PyYAML alimenta
 # tests/test_ci_artefatos.py.
 pytest==9.2.0
-ruff==0.17.6
+ruff==0.17.7
 pyright==1.1.414
 pip-audit==2.10.1
 PyYAML==6.0.4
