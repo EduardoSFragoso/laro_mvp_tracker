@@ -8,5 +8,5 @@ pytest==9.2.0
 ruff==0.17.7
 pyright==1.1.414
 pip-audit==2.10.1
-PyYAML==6.0.4
+PyYAML==6.0.5
 sqlglot==30.39.0
